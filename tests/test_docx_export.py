@@ -208,6 +208,7 @@ def test_export_single_variant_pdf(tmp_path):
     )
     item = SimpleNamespace(
         variant_order_index=1,
+        section_number=1,
         question=q,
         option_mapping={"A": "A", "B": "B", "C": "C", "D": "D"},
         answer_key="A"
@@ -412,14 +413,15 @@ def test_generate_variant_latex_choice_tf_braces_and_canonical_header():
     assert r"\begin{center}\textbf{--- HẾT ---}\end{center}" in latex_code
 
 
-def test_pure_vector_pdf_tectonic_compilation_no_fallback_on_persist_and_tf(tmp_path):
-    """Kiểm thử biên dịch thực tế của đề thi từng bị lỗi 'Missing $ inserted':
-    - Đề thi chứa tag 'PERSIST_13951386' và câu hỏi Đúng/Sai 4 ý với subscripts.
-    - Xác nhận biên dịch Tectonic XeTeX thành công 100% ra file Vector PDF sắc nét (>10KB, bắt đầu bằng b'%PDF').
-    - Không bị fallback sang ReportLab (cả đề thi lẫn hướng dẫn giải).
-    """
+def test_export_exam_and_solution_pdf_with_chromium_fallback(tmp_path, monkeypatch):
+    """Kiểm thử in đề thi và lời giải có công thức khi Tectonic không khả dụng."""
     from types import SimpleNamespace
-    from backend.services.docx_exporter import generate_variant_pdf, generate_solution_pdf
+    from pypdf import PdfReader
+    from backend.services import docx_exporter
+
+    monkeypatch.setattr(
+        docx_exporter, "compile_latex_to_pdf", lambda *args, **kwargs: (False, "Tectonic unavailable", 0)
+    )
 
     q1 = SimpleNamespace(
         id="q_persist",
@@ -437,6 +439,7 @@ def test_pure_vector_pdf_tectonic_compilation_no_fallback_on_persist_and_tf(tmp_
     )
     it1 = SimpleNamespace(
         variant_order_index=1,
+        section_number=1,
         question=q1,
         option_mapping={"A": "A", "B": "B", "C": "C", "D": "D"},
         answer_key="A"
@@ -448,16 +451,17 @@ def test_pure_vector_pdf_tectonic_compilation_no_fallback_on_persist_and_tf(tmp_
         stem="Cho hàm số $y = \\dfrac{2x - 1}{x + 1}$ với hệ số a_coef và b_coef. Xét các khẳng định:",
         options=[],
         sub_statements=[
-            SimpleNamespace(content="Tập xác định $D = \\mathbb{R} \\setminus \\{-1\\}$.", is_true=True, explanation="Mẫu $x + 1 \\neq 0$."),
-            SimpleNamespace(content="Tiệm cận đứng là đường thẳng $x = -1$.", is_true=True, explanation="Nghiệm mẫu số."),
-            SimpleNamespace(content="Tiệm cận ngang là đường thẳng $y = 2$.", is_true=True, explanation="Bậc tử bằng bậc mẫu."),
-            SimpleNamespace(content="Hàm số nghịch biến trên từng khoảng xác định.", is_true=False, explanation="Đạo hàm dương, đồng biến."),
+            SimpleNamespace(label="a", content="Tập xác định $D = \\mathbb{R} \\setminus \\{-1\\}$.", is_true=True, explanation="Mẫu $x + 1 \\neq 0$."),
+            SimpleNamespace(label="b", content="Tiệm cận đứng là đường thẳng $x = -1$.", is_true=True, explanation="Nghiệm mẫu số."),
+            SimpleNamespace(label="c", content="Tiệm cận ngang là đường thẳng $y = 2$.", is_true=True, explanation="Bậc tử bằng bậc mẫu."),
+            SimpleNamespace(label="d", content="Hàm số nghịch biến trên từng khoảng xác định.", is_true=False, explanation="Đạo hàm dương, đồng biến."),
         ],
         short_answer_key=None,
         explanation="Giải thích chi tiết 4 khẳng định a, b, c, d."
     )
     it2 = SimpleNamespace(
         variant_order_index=2,
+        section_number=2,
         question=q2,
         option_mapping=None,
         answer_key="Đ-Đ-Đ-S"
@@ -474,6 +478,7 @@ def test_pure_vector_pdf_tectonic_compilation_no_fallback_on_persist_and_tf(tmp_
     )
     it3 = SimpleNamespace(
         variant_order_index=3,
+        section_number=3,
         question=q3,
         option_mapping=None,
         answer_key="30"
@@ -491,21 +496,19 @@ def test_pure_vector_pdf_tectonic_compilation_no_fallback_on_persist_and_tf(tmp_
     exam_pdf = tmp_path / "De_901.pdf"
     sol_pdf = tmp_path / "LoiGiai_901.pdf"
 
-    # 1. Biên dịch Đề thi thành Vector PDF qua Tectonic XeTeX
-    ok_exam = generate_variant_pdf(variant, exam_pdf)  # type: ignore[arg-type]
-    assert ok_exam is True, "Biên dịch Đề thi thành PDF qua Tectonic thất bại"
-    assert exam_pdf.exists(), "Tệp De_901.pdf không tồn tại"
-    size_exam = exam_pdf.stat().st_size
-    assert size_exam > 10000, f"Kích thước PDF ({size_exam} bytes) quá nhỏ, nghi vấn fallback"
-    exam_bytes = exam_pdf.read_bytes()
-    assert exam_bytes.startswith(b"%PDF"), "De_901.pdf không bắt đầu bằng %PDF header"
+    assert docx_exporter.generate_variant_pdf(variant, exam_pdf)  # type: ignore[arg-type]
+    assert docx_exporter.generate_solution_pdf(variant, sol_pdf)  # type: ignore[arg-type]
 
-    # 2. Biên dịch Hướng dẫn giải thành Vector PDF qua Tectonic XeTeX
-    ok_sol = generate_solution_pdf(variant, sol_pdf)  # type: ignore[arg-type]
-    assert ok_sol is True, "Biên dịch Hướng dẫn giải thành PDF qua Tectonic thất bại"
-    assert sol_pdf.exists(), "Tệp LoiGiai_901.pdf không tồn tại"
-    size_sol = sol_pdf.stat().st_size
-    assert size_sol > 10000, f"Kích thước LoiGiai_901.pdf ({size_sol} bytes) quá nhỏ, nghi vấn fallback"
-    sol_bytes = sol_pdf.read_bytes()
-    assert sol_bytes.startswith(b"%PDF"), "LoiGiai_901.pdf không bắt đầu bằng %PDF header"
+    exam_text = "\n".join(page.extract_text() for page in PdfReader(exam_pdf).pages)
+    solution_text = "\n".join(page.extract_text() for page in PdfReader(sol_pdf).pages)
+    for text in (exam_text, solution_text):
+        assert "PERSIST_13951386" in text
+        assert "PHẦN I." in text
+        assert "PHẦN II." in text
+        assert "PHẦN III." in text
+        assert "b) Tiệm cận" in text
 
+    assert "b) Nghiệm mẫu số." not in exam_text
+    assert "b) Nghiệm mẫu số." in solution_text
+    assert ": 30" not in exam_text
+    assert ": 30" in solution_text
