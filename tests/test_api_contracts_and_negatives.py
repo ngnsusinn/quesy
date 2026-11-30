@@ -1,5 +1,5 @@
 import pytest
-from fastapi.testclient import TestClient
+from factories import authenticated_client
 from backend.main import app
 from backend.schemas import (
     QuestionDetailResponse, Question, ExamMatrix, MasterExam,
@@ -12,7 +12,7 @@ from tests.factories import (
 
 @pytest.fixture(scope="module")
 def client():
-    return TestClient(app)
+    return authenticated_client(app)
 
 @pytest.fixture(scope="module")
 def sample_taxonomy(client):

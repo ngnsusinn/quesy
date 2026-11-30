@@ -572,10 +572,10 @@
 **Verification:** `python -c "from backend.models import Classroom, Student; print('OK')"`
 **Dependencies:** None | **Files:** `backend/models.py` | **Scope:** S (1 file)
 
-### Task GM-02: [ ] Bảng Nhập Điểm Nhanh Dạng Lưới Câu Hỏi x Học Sinh Trên Web Studio
+### Task GM-02: [x] Bảng Nhập Điểm Nhanh Dạng Lưới Câu Hỏi x Học Sinh Trên Web Studio
 **Description:** Xây dựng giao diện bảng ma trận (Hàng là học sinh, Cột là các câu hỏi 1..N) cho phép giáo viên nhập nhanh câu trả lời hoặc điểm số bằng phím bấm (Tab/Enter).
 **Acceptance criteria:**
-- [ ] Tự động tính tổng điểm và xếp loại học sinh theo từng hàng ngay khi gõ.
+- [x] Tự động tính tổng điểm và xếp loại học sinh theo từng hàng ngay khi gõ.
 **Verification:** Browser check giao diện tab Chấm thi.
 **Dependencies:** GM-01, SH-01 | **Files:** `frontend/index.html`, `frontend/static/app.js` | **Scope:** S (2 files)
 
@@ -586,38 +586,38 @@
 **Verification:** `pytest tests/test_excel_roster_import_export.py`
 **Dependencies:** GM-02 | **Files:** `backend/routers/grading.py`, `backend/services/excel_exporter.py` | **Scope:** S (2 files)
 
-### Task GM-04: [ ] Module OMR: Thuật Toán OpenCV Căn Chỉnh 4 Điểm Mốc Phiếu Thi 2025
+### Task GM-04: [x] Căn Chỉnh 4 Mốc Trên Mẫu Phiếu Quesy
 **Description:** Viết module xử lý ảnh OpenCV tự động tìm 4 mốc định vị vuông ở 4 góc của phiếu trả lời trắc nghiệm, nắn thẳng ảnh chụp (Perspective Transform) kể cả khi chụp xiên bằng điện thoại.
 **Acceptance criteria:**
 - [ ] Nắn thẳng chính xác ảnh chụp phiếu thi bị nghiêng tối đa 30 độ.
-**Verification:** `pytest tests/test_omr_alignment.py`
+**Verification:** `tests/test_grading_workflow.py` kiểm tra ảnh thẳng và ảnh biến dạng phối cảnh.
 **Dependencies:** None | **Files:** `backend/services/omr_engine.py` | **Scope:** S (1 file)
 
-### Task GM-05: [ ] Module OMR: Nhận Diện Điểm Tô Chì 2B Cho 3 Phần Thi
+### Task GM-05: [x] Nhận Diện Ô Tô Cho 3 Phần Thi
 **Description:** Quét ngưỡng sáng tối (Adaptive Thresholding) tại các tọa độ ô tròn để phát hiện ô tô chì 2B cho: Phần I (A,B,C,D), Phần II (Đúng/Sai a,b,c,d), Phần III (Tô 4 chữ số).
 **Acceptance criteria:**
 - [ ] Độ chính xác nhận diện điểm tô đen đạt >= 99.5%.
-**Verification:** `pytest tests/test_omr_bubble_detection.py`
+**Verification:** `tests/test_grading_workflow.py` kiểm tra ba phần và trường hợp tô nhiều ô.
 **Dependencies:** GM-04 | **Files:** `backend/services/omr_engine.py` | **Scope:** S (1 file)
 
-### Task GM-06: [ ] API `POST /api/v1/grading/scan-omr` Chấm Tự Động Theo Mã Đề
+### Task GM-06: [x] API `POST /api/v1/grading/scan-omr` Chấm Tự Động Theo Mã Đề
 **Description:** Endpoint nhận ảnh chụp phiếu thi của học sinh, tự động đọc mã đề thi (e.g. 101), đối chiếu đáp án với `ExamVariant`, áp dụng RULE-01 chấm điểm lũy tiến và trả về điểm số chi tiết.
 **Acceptance criteria:**
 - [ ] Trả về điểm từng phần và tổng điểm trong thời gian < 500ms cho 1 phiếu thi.
-**Verification:** `pytest tests/test_omr_api.py`
+**Verification:** `tests/test_grading_workflow.py` kiểm tra mã đề, điểm tạm tính và lưu bài sau hậu kiểm.
 **Dependencies:** GM-05, SH-02 | **Files:** `backend/routers/grading.py` | **Scope:** S (1 file)
 
-### Task GM-07: [ ] Giao Diện Chấm Thi Trực Tiếp Bằng Webcam / Camera Máy Tính Giáo Viên
+### Task GM-07: [x] Giao Diện Chấm Thi Trực Tiếp Bằng Webcam / Camera Máy Tính Giáo Viên
 **Description:** Tích hợp trình xem camera thời gian thực trên Web Studio: giáo viên giơ phiếu thi trước camera máy tính, hệ thống tự động phát hiện phiếu, chụp và chấm điểm tức thì.
 **Acceptance criteria:**
 - [ ] Âm thanh thông báo (beep) khi chấm xong 1 phiếu và hiển thị điểm số trên màn hình.
 **Verification:** Browser check bật camera và thử nghiệm với phiếu thi in giấy.
 **Dependencies:** GM-06 | **Files:** `frontend/index.html`, `frontend/static/app.js` | **Scope:** S (2 files)
 
-### Task GM-08: [ ] Biểu Đồ Thống Kê Phân Phổ Điểm Lớp Học (Histogram & Điểm TB)
+### Task GM-08: [x] Biểu Đồ Thống Kê Phân Phổ Điểm Lớp Học (Histogram & Điểm TB)
 **Description:** Hiển thị biểu đồ phân bố điểm số (phổ điểm từ 0 đến 10), tính điểm trung bình, điểm trung vị, độ lệch chuẩn và tỷ lệ học sinh đạt điểm giỏi/khá/trung bình/yếu.
 **Acceptance criteria:**
-- [ ] Biểu đồ trực quan, cập nhật tự động ngay khi có bài chấm mới.
+- [x] Biểu đồ trực quan, cập nhật tự động ngay khi có bài chấm mới.
 **Verification:** Browser check đồ thị phổ điểm trên tab Thống kê khảo thí.
 **Dependencies:** GM-02, AN-01 | **Files:** `frontend/index.html`, `frontend/static/app.js` | **Scope:** S (2 files)
 
@@ -629,11 +629,11 @@
 **Verification:** `pytest tests/test_cloud_vision_adapter.py`
 **Dependencies:** AI-01 | **Files:** `backend/services/ai_parser.py`, `backend/config.py` | **Scope:** S (2 files)
 
-### Task AI-09: [ ] Adapter DocTR Cục Bộ Hỗ Trợ OCR Offline Không Cần Mạng
-**Description:** Tích hợp mô hình OCR mã nguồn mở DocTR/TrOCR chạy trực tiếp trên máy tính của giáo viên để nhận diện tài liệu scan mà không cần kết nối internet.
+### Task AI-09: [x] OCR Tiếng Việt Cục Bộ Với Tesseract
+**Description:** Tích hợp Tesseract với dữ liệu ngôn ngữ tiếng Việt để số hóa chữ in từ ảnh và PDF scan trên máy chủ Quesy.
 **Acceptance criteria:**
 - [ ] Bóc tách chữ tiếng Việt có dấu ngoại tuyến hoàn toàn.
-**Verification:** `pytest tests/test_doctr_local.py`
+**Verification:** Chạy tệp `tests/test_local_ocr.py` trong container với `--network none`.
 **Dependencies:** AI-02 | **Files:** `backend/services/ai_parser.py` | **Scope:** S (1 file)
 
 ### Task PK-01: [x] [DONE] Hỗ Trợ Chế Độ Web Ngoại Tuyến (Offline PWA / Service Worker) Trên Trình Duyệt

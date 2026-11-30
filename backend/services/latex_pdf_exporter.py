@@ -16,6 +16,7 @@ import base64
 import shutil
 import logging
 import subprocess
+from html import escape
 from pathlib import Path
 from typing import List, Dict, Any, Optional
 
@@ -178,7 +179,7 @@ def clean_math_fallback_text(latex_str: str) -> str:
     clean = re.sub(r'\\(?:dfrac|frac)\{([^}]*)\}\{([^}]*)\}', r'(\1 / \2)', clean)
     clean = re.sub(r'\\([a-zA-Z]+)', r'\1', clean)
 
-    return f'<span class="math-fallback" style="font-family: \'CMU Serif\', serif; font-style: italic; margin: 0 1.5px;">{clean}</span>'
+    return f'<span class="math-fallback" style="font-family: \'CMU Serif\', serif; font-style: italic; margin: 0 1.5px;">{escape(clean)}</span>'
 
 
 def latex_to_inline_svg(latex_str: str, has_trailing_punctuation: bool = False) -> str:
@@ -235,11 +236,7 @@ def render_math_html(text: str) -> str:
         if not tok:
             continue
         stripped = tok.strip()
-        is_math = (
-            (stripped.startswith("${") and stripped.endswith("}$"))
-            or (stripped.startswith("$$") and stripped.endswith("$$"))
-            or (stripped.startswith("$") and stripped.endswith("$"))
-        )
+        is_math = i % 2 == 1
         if is_math and len(stripped) > 2:
             has_next_punct = False
             if i + 1 < len(tokens):
@@ -250,13 +247,45 @@ def render_math_html(text: str) -> str:
         else:
             # Clean accidental \text{...} lying outside math delimiters
             cleaned_text = re.sub(r'\\text\{([^}]*)\}', r'\1', tok)
-            cleaned_text = cleaned_text.replace("<", "&lt;").replace(">", "&gt;")
-            out.append(cleaned_text)
+            out.append(escape(cleaned_text))
 
     res = "".join(out)
     # Final cleanup of any lingering whitespace between math span and punctuation
     res = re.sub(r'</span>\s+([.,;:!\?)])', r'</span>\1', res)
     return res
+
+
+_RICH_BLOCK = re.compile(
+    r"\\begin\{tikzpicture\}.*?\\end\{tikzpicture\}"
+    r"|(?:\$\$?|\\\[)?\s*\\begin\{(?:array|tabular)\}.*?"
+    r"\\end\{(?:array|tabular)\}(?:\s*(?:\$\$?|\\\]))?",
+    re.DOTALL,
+)
+
+
+def render_exam_content_html(content: str) -> str:
+    """Render bank text, equations and standalone tables or figures in print order."""
+    content = re.sub(r"\\(?:begin|end)\{center\}", "", content)
+    content = re.sub(r"\\\((.*?)\\\)", lambda match: "$" + match[1] + "$", content, flags=re.DOTALL)
+    content = re.sub(r"\\\[(.*?)\\\]", lambda match: "$$" + match[1] + "$$", content, flags=re.DOTALL)
+    parts = []
+    offset = 0
+    for block in _RICH_BLOCK.finditer(content):
+        parts.append(render_math_html(content[offset:block.start()]))
+        source = block.group()
+        if source.startswith(r"\begin{tikzpicture}"):
+            from backend.services.tikz_renderer import render_tikz_to_svg
+
+            diagram = render_tikz_to_svg(source)
+            if not diagram.get("success") or not diagram.get("svg"):
+                raise ValueError("Không thể kết xuất hình TikZ trong đề thi.")
+            svg = re.sub(r"<\?xml[^>]*\?>", "", diagram["svg"])
+            parts.append(f'<div class="exam-diagram">{svg}</div>')
+        else:
+            parts.append(convert_latex_table_to_html(source))
+        offset = block.end()
+    parts.append(render_math_html(content[offset:]))
+    return "".join(parts)
 
 
 def convert_latex_table_to_html(table_latex: str) -> str:

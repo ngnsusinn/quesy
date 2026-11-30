@@ -17,6 +17,7 @@ def _get_excluded_question_ids(
     db: Optional[Session] = None,
     exclude_exam_ids: Optional[List[str]] = None,
     exclude_question_ids: Optional[List[str]] = None,
+    owner_id: Optional[str] = None,
 ) -> Set[str]:
     """Aggregate all question IDs that must be excluded:
     - Questions used in recent exam IDs.
@@ -25,8 +26,8 @@ def _get_excluded_question_ids(
     excluded: Set[str] = set(exclude_question_ids or [])
     if exclude_exam_ids and db is not None:
         used_items = (
-            db.query(MasterExamItem.question_id)
-            .filter(MasterExamItem.master_exam_id.in_(exclude_exam_ids))
+            db.query(MasterExamItem.question_id).join(MasterExam)
+            .filter(MasterExamItem.master_exam_id.in_(exclude_exam_ids), MasterExam.owner_id == owner_id)
             .all()
         )
         for row in used_items:
@@ -48,25 +49,44 @@ def _calculate_psychometric_weight(q: Question, target_p: float = 0.55) -> float
     return max(0.05, weight)
 
 
+def _cell_questions(db: Session, item: MatrixItem):
+    query = db.query(Question).filter(
+        Question.status == "APPROVED",
+        Question.cognitive_level == item.cognitive_level,
+        Question.item_format == item.item_format,
+        Question.is_defective.is_(False),
+    )
+    if item.learning_outcome_id or not item.problem_archetype_id:
+        query = query.filter(Question.learning_outcome_id == item.learning_outcome_id)
+    if item.problem_archetype_id:
+        query = query.filter(Question.problem_archetype_id == item.problem_archetype_id)
+    return query
+
+
+def find_matrix(db: Session, matrix_id: Optional[str], owner_id: Optional[str], *,
+                use_default: bool = False) -> Optional[ExamMatrix]:
+    query = db.query(ExamMatrix).filter(ExamMatrix.owner_id == owner_id)
+    if use_default and (not matrix_id or matrix_id == "default"):
+        return query.order_by(ExamMatrix.created_at.desc(), ExamMatrix.id).first()
+    return query.filter(ExamMatrix.id == matrix_id).first()
+
+
 def check_matrix_availability(
-    matrix_id: str,
+    matrix_id: Optional[str],
     db: Session,
     exclude_exam_ids: Optional[List[str]] = None,
     exclude_question_ids: Optional[List[str]] = None,
+    *,
+    owner_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Validates whether the item bank has sufficient APPROVED questions
     to assemble an exam according to the ExamMatrix specification.
     """
-    if matrix_id and matrix_id != "default":
-        matrix = db.query(ExamMatrix).filter(ExamMatrix.id == matrix_id).first()
-        if not matrix:
-            raise ValueError(f"ExamMatrix with id '{matrix_id}' not found.")
-    else:
-        matrix = db.query(ExamMatrix).first()
-        if not matrix:
-            raise ValueError(f"ExamMatrix with id '{matrix_id}' not found.")
+    matrix = find_matrix(db, matrix_id, owner_id, use_default=True)
+    if not matrix:
+        raise ValueError(f"ExamMatrix with id '{matrix_id}' not found.")
 
-    excluded_ids = _get_excluded_question_ids(db, exclude_exam_ids, exclude_question_ids)
+    excluded_ids = _get_excluded_question_ids(db, exclude_exam_ids, exclude_question_ids, owner_id)
 
     items_status = []
     warnings: List[str] = []
@@ -77,16 +97,7 @@ def check_matrix_availability(
 
     for idx, item in enumerate(matrix.items, start=1):
         # Query approved questions matching matrix constraints
-        q_query = db.query(Question).filter(
-            Question.status == "APPROVED",
-            Question.learning_outcome_id == item.learning_outcome_id,
-            Question.cognitive_level == item.cognitive_level,
-            Question.item_format == item.item_format,
-            Question.is_defective.is_(False),
-        )
-
-        if item.problem_archetype_id:
-            q_query = q_query.filter(Question.problem_archetype_id == item.problem_archetype_id)
+        q_query = _cell_questions(db, item)
 
         if excluded_ids:
             q_query = q_query.filter(not_(Question.id.in_(list(excluded_ids))))
@@ -143,6 +154,8 @@ def solve_and_generate_master_exam(
     excluded_question_ids: Optional[List[str]] = None,
     allow_partial: bool = False,
     random_seed: Optional[int] = None,
+    *,
+    owner_id: Optional[str] = None,
 ) -> MasterExam:
     """Solves the constraint satisfaction problem defined by the ExamMatrix
     and generates a new MasterExam with MasterExamItems.
@@ -152,20 +165,14 @@ def solve_and_generate_master_exam(
     - Checks bank availability and warns if question inventory is insufficient.
     - Applies psychometric weighting (prioritizing D >= 0.3 and non-defective items).
     """
-    if random_seed is not None:
-        random.seed(random_seed)
+    rng = random.Random(random_seed)
 
-    if matrix_id and matrix_id != "default":
-        matrix = db.query(ExamMatrix).filter(ExamMatrix.id == matrix_id).first()
-        if not matrix:
-            raise ValueError(f"ExamMatrix with id '{matrix_id}' not found.")
-    else:
-        matrix = db.query(ExamMatrix).first()
-        if not matrix:
-            raise ValueError(f"ExamMatrix with id '{matrix_id}' not found.")
+    matrix = find_matrix(db, matrix_id, owner_id, use_default=True)
+    if not matrix:
+        raise ValueError(f"ExamMatrix with id '{matrix_id}' not found.")
 
     # 1. Aggregate excluded question IDs (recent exams + explicit exclusion)
-    excluded_set = _get_excluded_question_ids(db, exclude_exam_ids, excluded_question_ids)
+    excluded_set = _get_excluded_question_ids(db, exclude_exam_ids, excluded_question_ids, owner_id)
 
     # 2. Check bank availability
     inv_check = check_matrix_availability(
@@ -173,6 +180,7 @@ def solve_and_generate_master_exam(
         db=db,
         exclude_exam_ids=exclude_exam_ids,
         exclude_question_ids=excluded_question_ids,
+        owner_id=owner_id,
     )
 
     if not inv_check["is_sufficient"] and not allow_partial:
@@ -195,34 +203,13 @@ def solve_and_generate_master_exam(
     }
 
     # Sort matrix items so questions are ordered logically by section
-    sorted_items = sorted(matrix.items, key=lambda it: section_map.get(it.item_format, 99))
+    sorted_items = sorted(matrix.items, key=lambda it: (
+        section_map.get(it.item_format, 99), not it.problem_archetype_id
+    ))
     used_question_ids = set(excluded_set)
 
     for item in sorted_items:
-        q_query = db.query(Question).filter(
-            Question.status == "APPROVED",
-            Question.learning_outcome_id == item.learning_outcome_id,
-            Question.cognitive_level == item.cognitive_level,
-            Question.item_format == item.item_format,
-            Question.is_defective.is_(False),
-        )
-
-        if item.problem_archetype_id:
-            q_query = q_query.filter(Question.problem_archetype_id == item.problem_archetype_id)
-
-        candidates = [q for q in q_query.all() if q.id not in used_question_ids]
-
-        if len(candidates) < item.quantity and not allow_partial:
-            # Fallback check: relax archetype constraint if specified
-            if item.problem_archetype_id:
-                relaxed_query = db.query(Question).filter(
-                    Question.status == "APPROVED",
-                    Question.learning_outcome_id == item.learning_outcome_id,
-                    Question.cognitive_level == item.cognitive_level,
-                    Question.item_format == item.item_format,
-                    Question.is_defective.is_(False),
-                )
-                candidates = [q for q in relaxed_query.all() if q.id not in used_question_ids]
+        candidates = [q for q in _cell_questions(db, item).all() if q.id not in used_question_ids]
 
         if len(candidates) < item.quantity and not allow_partial:
             yccd_name = item.learning_outcome.code if item.learning_outcome else item.learning_outcome_id
@@ -239,7 +226,7 @@ def solve_and_generate_master_exam(
 
         while len(picked) < pick_count and pool:
             weights = [_calculate_psychometric_weight(q) for q in pool]
-            chosen = random.choices(pool, weights=weights, k=1)[0]
+            chosen = rng.choices(pool, weights=weights, k=1)[0]
             pool.remove(chosen)
             picked.append(chosen)
 
@@ -247,15 +234,21 @@ def solve_and_generate_master_exam(
             used_question_ids.add(q.id)
             selected_questions.append((q, item))
 
+    if not selected_questions:
+        raise InsufficientInventoryError("Ma trận chưa có câu hỏi khả dụng để sinh đề.", inv_check)
+
     # Create MasterExam record
     master_exam = MasterExam(
         id=str(uuid.uuid4()),
+        owner_id=matrix.owner_id,
         matrix_id=matrix.id,
         title=title or f"Đề Gốc - {matrix.title}",
         subject_id=matrix.subject_id,
         grade_id=matrix.grade_id,
         total_questions=len(selected_questions),
-        total_points=matrix.total_points,
+        total_points=(matrix.total_points if len(selected_questions) == inv_check["total_required"]
+                      else round(sum(item.points_per_item for _, item in selected_questions), 2)),
+        duration_minutes=matrix.duration_minutes,
         status="GENERATED",
     )
     db.add(master_exam)

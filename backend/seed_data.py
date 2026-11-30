@@ -1,7 +1,9 @@
 import json
 import logging
+import os
 from datetime import datetime
 from sqlalchemy.orm import Session
+from backend.config import settings
 from backend.database import SessionLocal, Base, engine
 from backend.models import (
     Grade,
@@ -23,13 +25,31 @@ from backend.models import (
     AIDigitizeJob,
     User,
 )
-from backend.services.auth_service import hash_password
+from backend.services.auth_service import DEMO_EMAILS, hash_password
+from backend.services.shuffling_engine import question_answer_key
 
 logger = logging.getLogger("quesy.seed")
 logging.basicConfig(level=logging.INFO)
 
 
-def seed_database(db: Session, force_reset: bool = True):
+def seed_accounts(db: Session):
+    accounts = []
+    if settings.ENABLE_DEMO_ACCOUNTS:
+        accounts.extend([
+            ("teacher@quesy.vn", "quesy123456", "Thầy Nguyễn Văn Hưng", "TEACHER"),
+            ("admin@quesy.vn", "admin123456", "Quản Trị Viên QUESY", "ADMIN"),
+        ])
+    admin_email = os.environ.get("QUESY_ADMIN_EMAIL", "").strip().lower()
+    admin_password = os.environ.get("QUESY_ADMIN_PASSWORD", "")
+    if admin_email and admin_email not in DEMO_EMAILS and len(admin_password) >= 12:
+        accounts.append((admin_email, admin_password, "Quản trị viên", "ADMIN"))
+    for email, password, name, role in accounts:
+        if not db.query(User).filter(User.email == email).first():
+            db.add(User(email=email, full_name=name, role=role, hashed_password=hash_password(password),
+                        oauth_provider="local"))
+
+
+def seed_database(db: Session, force_reset: bool = False):
     """Populates the database with realistic Circular 32/2018/TT-BGDĐT Grade 12 Math data:
     - 4 Content Strands (Giải tích & Đại số, Hình học & Đo lường, Thống kê & Xác suất, Hoạt động thực hành)
     - Topics, Lessons, YCCDs (e.g. TOAN12.GT.01, TOAN12.HH.01), Problem Archetypes
@@ -37,20 +57,15 @@ def seed_database(db: Session, force_reset: bool = True):
     - Exam Matrix, Master Exam, and Exam Variants.
     """
     if force_reset:
+        if settings.ENVIRONMENT != "test":
+            raise RuntimeError("Không hỗ trợ đặt lại toàn bộ dữ liệu ngoài môi trường kiểm thử.")
         logger.info("Dropping and recreating all tables to ensure clean schema...")
         Base.metadata.drop_all(bind=engine)
         Base.metadata.create_all(bind=engine)
     else:
-        Base.metadata.create_all(bind=engine)
-        if db.query(Question).count() >= 30:
-            user_teacher = db.query(User).filter(User.email == "teacher@quesy.vn").first()
-            if not user_teacher:
-                db.add(User(email="teacher@quesy.vn", hashed_password=hash_password("quesy123456"), full_name="Thầy Nguyễn Văn Hưng", role="TEACHER", oauth_provider="local"))
-            user_admin = db.query(User).filter(User.email == "admin@quesy.vn").first()
-            if not user_admin:
-                db.add(User(email="admin@quesy.vn", hashed_password=hash_password("admin123456"), full_name="Quản Trị Viên QUESY", role="ADMIN", oauth_provider="local"))
+        if db.query(Subject.id).first() or db.query(Grade.id).first():
+            seed_accounts(db)
             db.commit()
-            logger.info("Database already seeded with sufficient questions. Skipping.")
             return
 
     logger.info("Seeding Circular 32/2018/TT-BGDĐT Grade 12 Math taxonomy and questions...")
@@ -374,6 +389,14 @@ def seed_database(db: Session, force_reset: bool = True):
     # 8. 32 SAMPLE QUESTIONS (CIRCULAR 32 & DECISION 764/QĐ-BGDĐT)
     # Rich LaTeX, 5 formats, cognitive levels, fixed options, True/False stepwise
     # ==============================================================================
+
+    seed_accounts(db)
+    if not settings.ENABLE_DEMO_ACCOUNTS:
+        db.commit()
+        return
+
+    db.flush()
+    demo_owner_id = db.query(User.id).filter_by(email="teacher@quesy.vn").scalar()
 
     questions_to_add = []
 
@@ -973,6 +996,7 @@ def seed_database(db: Session, force_reset: bool = True):
     # 9. EXAM MATRIX & BLUEPRINT (ĐỊNH DẠNG ĐỀ THI 2025 - QĐ 764/QĐ-BGDĐT)
     # ==============================================================================
     exam_matrix = ExamMatrix(
+        owner_id=demo_owner_id,
         title="Ma trận Đề kiểm tra Cuối kì 1 Toán 12 - Chuẩn Định dạng 2025",
         subject_id=sub_math.id,
         grade_id=g12.id,
@@ -1011,6 +1035,7 @@ def seed_database(db: Session, force_reset: bool = True):
     # 10. MASTER EXAM & SHUFFLED EXAM VARIANTS (MÃ ĐỀ 101, 102)
     # ==============================================================================
     master_exam = MasterExam(
+        owner_id=demo_owner_id,
         matrix_id=exam_matrix.id,
         title="Đề thi Gốc Kỳ thi Tốt nghiệp THPT 2025 - Môn Toán (Mã Gốc)",
         subject_id=sub_math.id,
@@ -1055,8 +1080,11 @@ def seed_database(db: Session, force_reset: bool = True):
     db.add_all([v101, v102])
     db.flush()
 
+    answer_keys = {}
     # Variant 101 Items
     for i, (q, sec, orig_num, pts) in enumerate(selected_questions, start=1):
+        key = question_answer_key(q)
+        answer_keys[orig_num] = key
         v101_item = ExamVariantItem(
             variant_id=v101.id,
             question_id=q.id,
@@ -1064,7 +1092,7 @@ def seed_database(db: Session, force_reset: bool = True):
             question_number=i,
             original_question_number=orig_num,
             option_mapping={"A": "A", "B": "B", "C": "C", "D": "D"} if q.question_type == "SINGLE_CHOICE" else None,
-            answer_key="A" if q.question_type == "SINGLE_CHOICE" and q.options and q.options[0].is_correct else "D" if q.id == q02.id else None,
+            answer_key=key,
         )
         db.add(v101_item)
 
@@ -1085,7 +1113,7 @@ def seed_database(db: Session, force_reset: bool = True):
             question_number=i,
             original_question_number=orig_num,
             option_mapping=opt_map,
-            answer_key="B" if q.id == q01.id else "D" if q.id == q02.id else None,
+            answer_key=opt_map.get(answer_keys[orig_num], answer_keys[orig_num]) if opt_map else answer_keys[orig_num],
         )
         db.add(v102_item)
 
@@ -1117,29 +1145,6 @@ def seed_database(db: Session, force_reset: bool = True):
     )
     db.add(sample_job)
 
-    # 12. USERS (TEACHER & ADMIN)
-    user_teacher = db.query(User).filter(User.email == "teacher@quesy.vn").first()
-    if not user_teacher:
-        user_teacher = User(
-            email="teacher@quesy.vn",
-            hashed_password=hash_password("quesy123456"),
-            full_name="Thầy Nguyễn Văn Hưng",
-            role="TEACHER",
-            oauth_provider="local"
-        )
-        db.add(user_teacher)
-
-    user_admin = db.query(User).filter(User.email == "admin@quesy.vn").first()
-    if not user_admin:
-        user_admin = User(
-            email="admin@quesy.vn",
-            hashed_password=hash_password("admin123456"),
-            full_name="Quản Trị Viên QUESY",
-            role="ADMIN",
-            oauth_provider="local"
-        )
-        db.add(user_admin)
-
     db.commit()
     logger.info("Database seeding completed successfully with all Circular 32 entities, questions, and variants.")
 
@@ -1147,7 +1152,9 @@ def seed_database(db: Session, force_reset: bool = True):
 if __name__ == "__main__":
     db = SessionLocal()
     try:
-        seed_database(db, force_reset=True)
+        from backend.database import init_db
+        init_db()
+        seed_database(db)
         print("Successfully seeded Quesy database with Circular 32 Grade 12 Math data!")
     finally:
         db.close()

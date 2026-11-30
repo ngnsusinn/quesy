@@ -12,6 +12,8 @@ from typing import Optional, Dict, Any
 
 import httpx
 
+from backend.services.latex_converter import normalize_variation_tables
+
 logger = logging.getLogger("quesy.tikz_renderer")
 
 STORAGE_TIKZ_CACHE = Path(__file__).resolve().parent.parent.parent / "storage" / "tikz_cache"
@@ -135,6 +137,7 @@ def wrap_tikz_in_standalone_document(tikz_code: str) -> str:
     if "\\begin{tikzpicture}" not in clean_tikz:
         clean_tikz = f"\\begin{{tikzpicture}}\n{clean_tikz}\n\\end{{tikzpicture}}"
 
+    clean_tikz = normalize_variation_tables(clean_tikz)
     doc = (
         "\\documentclass[tikz,border=2mm]{standalone}\n"
         "\\usepackage[utf8]{inputenc}\n"

@@ -3,18 +3,24 @@ Endpoints for compiling LaTeX documents to live PDF preview,
 AI-assisted exam writing chat, template loading, and question bank export.
 """
 
+import asyncio
 import difflib
+import json
 import hashlib
 import logging
 import re
 import time
+import unicodedata
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from threading import Event
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import httpx
+from httpx import NetworkError, RemoteProtocolError, Timeout, TimeoutException
 
-from fastapi import APIRouter, Depends, HTTPException, status
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy.orm import Session
 
@@ -27,8 +33,11 @@ from backend.services.composer_service import (
     ensure_full_latex_document,
     extract_questions_from_latex,
     compute_compilation_timeout,
+    normalize_false_statement_markers,
 )
 from backend.services.ai_provider_service import default_ai_provider_service
+from backend.services.admin_settings import selected_ai_service
+from backend.services.latex_converter import normalize_variation_tables
 
 logger = logging.getLogger("quesy.composer")
 
@@ -82,6 +91,8 @@ class DiffSuggestion(BaseModel):
 class ChatResponse(BaseModel):
     reply: str
     suggested_latex: Optional[str] = None
+    exam_question_count: Optional[int] = None
+    image_processing_failed: bool = False
     diff: Optional[DiffSuggestion] = None
     diffs: List[DiffSuggestion] = Field(default_factory=list)
 
@@ -1878,8 +1889,289 @@ def extract_diff_from_text(reply_text: str, current_latex: Optional[str], user_m
     return diffs[0] if diffs else None
 
 
+def read_copilot_reply(data: dict) -> Tuple[str, str]:
+    if data.get("choices"):
+        choice = data["choices"][0]
+        return choice.get("message", {}).get("content") or "", choice.get("finish_reason") or ""
+    candidate = (data.get("candidates") or [{}])[0]
+    parts = candidate.get("content", {}).get("parts", [])
+    reply = "".join(part.get("text", "") for part in parts if not part.get("thought"))
+    return reply, candidate.get("finishReason") or ""
+
+
+def image_exam_response(reply: str, finish_reason: str, *, allow_title_only: bool = False) -> ChatResponse:
+    if finish_reason.lower() in {"length", "max_tokens"}:
+        return ChatResponse(reply="Gemini hoặc nhà cung cấp AI đã dừng giữa đề vì giới hạn đầu ra. Hãy chia ảnh thành các nhóm nhỏ hơn hoặc tăng giới hạn đầu ra rồi thử lại.")
+
+    reply = normalize_variation_tables(normalize_false_statement_markers(reply))
+    fences = list(re.finditer(r'^[ \t]*\x60{3}([^\x60\r\n]*)\r?$', reply, re.MULTILINE))
+    blocks = []
+    if fences and len(fences) % 2 == 0:
+        for opening, closing in zip(fences[::2], fences[1::2]):
+            if opening.group(1).strip().lower() in {"", "latex", "tex"} and not closing.group(1).strip():
+                blocks.append(reply[opening.end():closing.start()])
+    if not fences:
+        # Some providers return raw LaTeX without a Markdown fence.
+        raw = re.fullmatch(r'\s*(?=\\(?:documentclass|begin\s*\{(?:document|minipage|ex)\}|noindent))[\s\S]*\\end\s*\{(?:ex|document)\}\s*', reply)
+        if raw:
+            blocks = [raw.group(0)]
+
+    bodies = []
+    for block in blocks:
+        # The editor accepts document content; the compiler adds its own preamble.
+        start = re.search(r'\\begin\s*\{document\}', block)
+        if start:
+            block = block[start.end():]
+        block = re.split(r'\\end\s*\{document\}', block, maxsplit=1)[0]
+        block = re.sub(r'(?m)^[ \t]*\\(?:documentclass|usepackage)(?:\[[^\]\r\n]*\])?\s*\{[^}\r\n]*\}[ \t]*$', '', block)
+        bodies.append(block.strip())
+    latex = "\n\n".join(filter(None, bodies))
+    code = re.sub(r'(?m)(?<!\\)%[^\n]*', '', latex)
+    events = re.findall(r'\\(begin|end)\s*\{ex\}', code)
+    has_heading = allow_title_only and re.search(r"\\(?:begin\s*\{minipage\}|section\*?\s*\{|textbf\s*\{)", latex)
+    if events != ["begin", "end"] * (len(events) // 2) or not (events or has_heading):
+        return ChatResponse(reply="Phản hồi AI chưa có các khối câu hỏi LaTeX hoàn chỉnh để nạp. Hãy gửi lại ảnh hoặc chia ảnh thành các nhóm nhỏ hơn.")
+
+    return ChatResponse(reply=reply, suggested_latex=latex, exam_question_count=len(events) // 2)
+
+
+IMAGE_CHAT_STREAM = "application/x-ndjson"
+IMAGE_PAGE_EMPTY = "QUESY_NO_QUESTION_START"
+IMAGE_PAGE_INCOMPLETE = "QUESY_INCOMPLETE_QUESTION"
+IMAGE_RETRY_ERRORS = {"timeout", "temporary", "too_large", "truncated", "incomplete"}
+
+
+class ImageProviderError(Exception):
+    pass
+
+
+def image_failure(reason: str, page: Optional[int] = None) -> ChatResponse:
+    details = {
+        "timeout": "Nhà cung cấp AI vẫn quá thời gian xử lý ảnh sau khi thử lại.",
+        "temporary": "Nhà cung cấp AI tạm thời không phản hồi.",
+        "too_large": "Ảnh vượt giới hạn dữ liệu của nhà cung cấp AI.",
+        "busy": "Nhà cung cấp AI đang giới hạn lượt xử lý. Hãy thử lại sau ít phút.",
+        "truncated": "Phản hồi AI bị cắt trước khi hoàn tất.",
+        "incomplete": "Chưa đọc được đầy đủ câu hỏi. Hãy kiểm tra độ rõ của ảnh và các trang liền kề.",
+    }
+    reply = details.get(reason, "Không thể xử lý ảnh với nhà cung cấp AI đang cấu hình.")
+    if page is not None:
+        reply = f"Chưa hoàn tất tại ảnh {page} theo thứ tự đính kèm. {reply}"
+    return ChatResponse(reply=reply, image_processing_failed=True)
+
+
+def process_copilot_images(
+    req: ChatRequest,
+    *,
+    endpoint: str,
+    headers: dict,
+    model: str,
+    messages: list,
+    timeout: float,
+    image_exam: bool,
+    report: Callable[[str], None],
+    cancelled: Callable[[], bool],
+) -> ChatResponse:
+    images = req.images or []
+    # Stop starting new attempts after the workflow deadline. The first attempt
+    # leaves time to recover if the whole exam stalls.
+    deadline = time.monotonic() + max(300.0, timeout * 2)
+    initial_timeout = min(timeout, 90.0)
+
+    with httpx.Client(timeout=initial_timeout) as client:
+        def send(payload_messages: list, limit: float) -> str:
+            remaining = min(limit, deadline - time.monotonic())
+            if cancelled() or remaining <= 0:
+                raise ImageProviderError("timeout")
+            try:
+                response = client.post(
+                    endpoint, headers=headers,
+                    json={"model": model, "messages": payload_messages, "temperature": 0.2},
+                    timeout=Timeout(remaining, connect=min(10, remaining)),
+                )
+            except TimeoutException as error:
+                raise ImageProviderError("timeout") from error
+            except (NetworkError, RemoteProtocolError) as error:
+                raise ImageProviderError("temporary") from error
+            if response.status_code != 200:
+                logger.warning("Image copilot provider returned HTTP %s", response.status_code)
+                reason = {
+                    408: "timeout", 413: "too_large", 429: "busy", 500: "temporary",
+                    502: "temporary", 503: "temporary", 504: "timeout", 522: "timeout", 524: "timeout",
+                }.get(response.status_code, "provider")
+                raise ImageProviderError(reason)
+            reply, finish = read_copilot_reply(response.json())
+            if finish.lower() in {"length", "max_tokens"}:
+                raise ImageProviderError("truncated")
+            if not isinstance(reply, str) or not reply.strip():
+                raise ImageProviderError("incomplete")
+            return reply
+
+        first_error = "too_large"
+        if not image_exam or len(images) <= 4:
+            try:
+                reply = send(messages, initial_timeout)
+                if not image_exam:
+                    return copilot_chat_response(req, reply)
+                response = image_exam_response(reply, "")
+                if response.suggested_latex:
+                    return response
+                first_error = "incomplete"
+            except ImageProviderError as error:
+                first_error = str(error)
+                logger.info("Image copilot first attempt failed (%s, %d images)", first_error, len(images))
+
+        if first_error not in IMAGE_RETRY_ERRORS or cancelled():
+            return image_failure(first_error)
+
+        if not image_exam or len(images) == 1:
+            retry_reasons = {"timeout", "temporary", "incomplete", "truncated"}
+            if first_error not in retry_reasons:
+                return image_failure(first_error)
+            report("Đang tự thử xử lý ảnh thêm một lần…")
+            retry_messages = messages
+            if first_error == "truncated":
+                user = messages[-1]
+                parts = user["content"]
+                retry_messages = [*messages[:-1], {
+                    **user, "content": [{
+                        "type": "text", "text": parts[0]["text"] +
+                        "\nTrả lời ngắn gọn, bỏ phần giải thích thêm. Giữ đủ nội dung trích từ ảnh.",
+                    }, *parts[1:]]
+                }]
+            try:
+                reply = send(retry_messages, max(timeout, 90))
+            except ImageProviderError as error:
+                return image_failure(str(error))
+            if not image_exam:
+                return copilot_chat_response(req, reply)
+            response = image_exam_response(reply, "")
+            return response if response.suggested_latex else image_failure("incomplete")
+
+        report("Đang xử lý từng ảnh để giảm thời gian chờ nhà cung cấp AI…")
+        bodies = []
+        count = 0
+        for index, image in enumerate(images):
+            report(f"Đang đọc ảnh {index + 1}/{len(images)}…")
+            next_image = images[index + 1:index + 2]
+            prompt = (
+                f"Đây là ảnh {index + 1}/{len(images)} của một đề thi đang được chép sang LaTeX. "
+                "Chỉ xuất các câu có phần bắt đầu trong ẢNH ĐẦU TIÊN. "
+                "Bỏ qua phần nối tiếp của câu bắt đầu ở ảnh trước. "
+                "Ảnh thứ hai, nếu có, chỉ dùng để hoàn thiện câu bắt đầu trong ảnh đầu tiên; "
+                "không lấy các câu mới hay tiêu đề từ ảnh thứ hai. "
+                "Giữ tiêu đề đầu đề nếu có và tên phần khi chuyển phần. "
+                "Giữ nguyên thứ tự, không thêm lời giải hay dữ kiện ngoài nguồn. "
+                f"Nếu thiếu dữ kiện để hoàn thiện một câu, trả đúng dòng {IMAGE_PAGE_INCOMPLETE}. "
+                f"Nếu không có câu mới hay tiêu đề, trả đúng dòng {IMAGE_PAGE_EMPTY}. "
+                "Các trường hợp khác trả duy nhất một khối mã LaTeX, mỗi câu là "
+                r"\begin{ex}...\end{ex}, không kèm preamble hay diff."
+                f"\nYêu cầu của giáo viên cho đề này: {req.message}"
+            )
+            # If the adjacent page makes the request fail, try the current page on its own.
+            # The prompt still requires reporting a question that cannot be completed.
+            attempts = [[image, *next_image], [image]]
+            page_error = "incomplete"
+            for batch in attempts:
+                try:
+                    reply = send([
+                        {"role": "system", "content": (
+                            r"Chép chính xác đề Toán sang LaTeX ex_test. Dùng $...$ cho công thức, \dfrac cho phân số, "
+                            r"\choice, \choiceTF[1] hoặc \shortans theo loại câu. Dùng \True cho ý đúng và bỏ \False. "
+                            r"Căn giữa hình TikZ, dùng tkz-tab cho bảng biến thiên. Giữ lời giải có sẵn trong ảnh."
+                        )},
+                        {"role": "user", "content": [
+                            {"type": "text", "text": prompt},
+                            *({"type": "image_url", "image_url": {"url": url}} for url in batch),
+                        ]},
+                    ], max(timeout, 60))
+                except ImageProviderError as error:
+                    page_error = str(error)
+                    if page_error in IMAGE_RETRY_ERRORS and not cancelled():
+                        continue
+                    break
+                if reply.strip() == IMAGE_PAGE_INCOMPLETE:
+                    page_error = "incomplete"
+                    break
+                if reply.strip() == IMAGE_PAGE_EMPTY:
+                    page_error = ""
+                    break
+                response = image_exam_response(reply, "", allow_title_only=index == 0)
+                if response.suggested_latex:
+                    bodies.append(response.suggested_latex)
+                    count += response.exam_question_count or 0
+                    page_error = ""
+                    break
+                page_error = "incomplete"
+            if page_error:
+                return image_failure(page_error, page=index + 1)
+
+    if not count:
+        return image_failure("incomplete")
+    return ChatResponse(
+        reply=f"Đã đọc {len(images)} ảnh và ghép {count} câu theo thứ tự đính kèm.",
+        suggested_latex="\n\n".join(bodies), exam_question_count=count,
+    )
+
+
+def copilot_chat_response(req: ChatRequest, reply: str) -> ChatResponse:
+    diffs = extract_all_diffs_from_text(reply, req.current_latex, user_message=req.message)
+    for diff in diffs:
+        diff.new_text = normalize_variation_tables(diff.new_text)
+    code = re.search(r'\x60{3}(?:latex|tex)?\s*\n([\s\S]*?)\x60{3}', reply)
+    if not code:
+        return ChatResponse(reply=reply, diffs=diffs)
+    fixed = normalize_variation_tables(code.group(1))
+    reply = reply[:code.start(1)] + fixed + reply[code.end(1):]
+    return ChatResponse(reply=reply, diffs=diffs, suggested_latex=fixed.strip())
+
+
+async def stream_copilot_images(req: ChatRequest):
+    loop = asyncio.get_running_loop()
+    events = asyncio.Queue()
+    cancelled = Event()
+
+    def report(message):
+        if not cancelled.is_set():
+            loop.call_soon_threadsafe(events.put_nowait, {"progress": message})
+
+    async def produce():
+        try:
+            result = await run_in_threadpool(build_copilot_response, req, report, cancelled.is_set)
+        except Exception:
+            logger.exception("Image copilot stream failed")
+            result = image_failure("provider")
+        events.put_nowait({"result": result.model_dump()})
+
+    worker = asyncio.create_task(produce())
+    try:
+        yield json.dumps({"progress": f"Đang gửi {len(req.images or [])} ảnh tới AI…"}, ensure_ascii=False) + "\n"
+        while True:
+            try:
+                event = await asyncio.wait_for(events.get(), timeout=8)
+            except asyncio.TimeoutError:
+                event = {"heartbeat": True}
+            yield json.dumps(event, ensure_ascii=False) + "\n"
+            if "result" in event:
+                break
+    finally:
+        cancelled.set()
+        worker.cancel()
+
+
 @router.post("/chat", response_model=ChatResponse, summary="AI LaTeX Writing Copilot (assistant-ui clone)")
-def composer_chat_endpoint(req: ChatRequest):
+def composer_chat_endpoint(req: ChatRequest, request: Request):
+    if req.images and IMAGE_CHAT_STREAM in request.headers.get("accept", ""):
+        return StreamingResponse(stream_copilot_images(req), media_type=IMAGE_CHAT_STREAM,
+                                 headers={"X-Accel-Buffering": "no"})
+    return build_copilot_response(req)
+
+
+def build_copilot_response(
+    req: ChatRequest,
+    report: Callable[[str], None] = lambda _: None,
+    cancelled: Callable[[], bool] = lambda: False,
+):
     """Interactive AI Assistant specifically tuned for authoring Vietnamese high-school math exams."""
     system_prompt = (
         "Bạn là Trợ lý Soạn thảo Đề thi & LaTeX Chuyên nghiệp (Quesy AI Copilot), lấy cảm hứng từ open-prism.\n"
@@ -1891,12 +2183,15 @@ def composer_chat_endpoint(req: ChatRequest):
         "HỆ THỐNG ĐÃ TÍCH HỢP TOÀN DIỆN GÓI LỆNH ex_test.sty (v3.3):\n"
         "- Tiêu đề đề thi chuẩn MoET 2025: Bắt buộc dùng Header 2 cột (cột trái 0.38\\textwidth, cột phải 0.58\\textwidth, căn giữa cả hai bên, \\hfill giữa 2 minipage, dòng họ tên & SBD dùng \\dotfill kèm \\framebox{\\textbf{Mã đề: ...}}, đường kẻ đơn phía dưới \\noindent\\rule{\\textwidth}{0.5pt}).\n"
         "- Phần I (Trắc nghiệm 4 lựa chọn): Dùng \\begin{ex} ... \\choice{A}{\\True B}{C}{D} \\begin{loigiai}...\\end{loigiai} \\end{ex}.\n"
-        "- Phần II (Đúng/Sai 4 khẳng định): BẮT BUỘC dùng \\choiceTF[1] (luôn có tham số [1] để mỗi ý 1 dòng). TUYỆT ĐỐI KHÔNG gõ tiền tố nhãn a), b), c), d) vào trong nội dung khẳng định.\n"
+        "- Phần II (Đúng/Sai 4 khẳng định): BẮT BUỘC dùng \\choiceTF[1] (luôn có tham số [1] để mỗi ý 1 dòng). TUYỆT ĐỐI KHÔNG gõ tiền tố nhãn a), b), c), d) vào trong nội dung khẳng định. Đánh dấu khẳng định đúng bằng \\True. Khẳng định sai để nguyên nội dung, không dùng \\False.\n"
         "- Phần III (Trả lời ngắn): Dùng \\begin{ex} ... \\shortans{kết_quả} \\begin{loigiai}...\\end{loigiai} \\end{ex}.\n\n"
         "QUY TẮC BẮT BUỘC VỀ BỐ CỤC ĐỒ THỊ & BẢNG BIỂU (CENTERED LAYOUT INVARIANT):\n"
         "1. MẶC ĐỊNH TOÀN BỘ các đồ thị hàm số TikZ, hình học TikZ, bảng biến thiên tkz-tab và bảng biểu ĐỀU PHẢI NẰM Ở CHÍNH GIỮA (CENTERED), TUYỆT ĐỐI KHÔNG nằm lệch 1 bên hay dùng \\immini / \\imminiL.\n"
         "2. BẮT BUỘC đặt trong môi trường căn giữa: \\begin{center}\\begin{tikzpicture}...\\end{tikzpicture}\\end{center} (hoặc tkz-tab), nằm ngay bên dưới phần dẫn đề bài (stem) và ở phía trên các phương án lựa chọn (\\choice / \\choiceTF[1] / \\shortans).\n"
         "3. Bảng biến thiên BẮT BUỘC dùng TikZ package tkz-tab (\\tkzTabInit, \\tkzTabLine, \\tkzTabVar). Không dùng \\begin{array} cho bảng biến thiên!\n"
+        "   \\tkzTabVar phải có đúng một mục phân cách bằng dấu phẩy cho mỗi mốc x trong \\tkzTabInit. "
+        "Tại gián đoạn trong miền đang xét, ghi hai giới hạn một phía trong cùng một mục "
+        "(ví dụ +D-/$+\\infty$/$-\\infty$), và dùng d tại mốc đó trong \\tkzTabLine nếu có hàng dấu.\n"
         "4. Mọi công thức toán inline bọc trong $...$, phân số dùng \\dfrac, vectơ dùng \\overrightarrow{AB}.\n"
         "5. Khi tạo đồ thị hàm số TikZ, luôn đặt samples=50 hoặc samples=60 mặc định để đảm bảo thời gian biên dịch nhanh nhất.\n\n"
         "PHÂN TÍCH ĐA PHƯƠNG TIỆN (MULTI-MODAL IMAGE ANALYSIS):\n"
@@ -1951,6 +2246,31 @@ def composer_chat_endpoint(req: ChatRequest):
             if m_replace_hint3:
                 target_q_num = int(m_replace_hint3.group(1))
 
+    user_msg_lower = req.message.lower().strip()
+    cur_latex = req.current_latex or ""
+    image_exam = False
+    if req.images and target_q_num is None:
+        # Vietnamese users also type search phrases without diacritics.
+        intent = unicodedata.normalize("NFD", user_msg_lower.replace("đ", "d")).encode("ascii", "ignore").decode()
+        image_exam = bool(re.search(
+            r"\b(?:(?:soan|go|chep|viet|tao|dung|so hoa|trich xuat|nhan dang|chuyen|nhap)"
+            r"\s+(?:lai\s+)?(?:toan bo\s+)?de"
+            r"|(?:so hoa|trich xuat|nhan dang|chep|go lai)\s+(?:(?:toan bo|tat ca)\s+)?(?:cac\s+)?cau hoi"
+            r"|tron bo de|toan bo de|(?:all|full|whole|entire)\s+(?:the\s+)?(?:exam|test))\b",
+            intent,
+        ))
+    if image_exam:
+        system_prompt += (
+            "\nKhi được yêu cầu soạn toàn bộ đề từ ảnh, trả toàn bộ thân đề gồm tiêu đề, "
+            "các phần và tất cả các câu trong một khối LaTeX, không giới hạn ở một câu."
+        )
+        prompt += (
+            f"Soạn toàn bộ đề từ {len(req.images)} ảnh đính kèm. Dựa vào số câu và số trang in trên ảnh "
+            "để xếp theo thứ tự gốc, ghép câu bị chia giữa hai ảnh và giữ mỗi câu đúng một lần khi các ảnh chồng nhau. "
+            "Giữ tiêu đề, các phần và mọi câu nhìn thấy được, ghi chú riêng nếu có chỗ không đọc được. "
+            "Trả toàn bộ thân đề trong một khối LaTeX hoàn chỉnh, không kèm preamble và không trả diff."
+        )
+
     old_snippet = None
     if target_q_num is not None and req.current_latex:
         old_snippet = find_nth_question_in_latex(req.current_latex, target_q_num, section=target_sec)
@@ -1962,19 +2282,16 @@ def composer_chat_endpoint(req: ChatRequest):
                 f"Bạn hãy trích xuất khối ```diff với dòng (-) là câu cũ này và dòng (+) là câu mới thay thế, hoặc xuất khối ```latex chứa câu hỏi mới để hệ thống áp dụng thay thế lên trình soạn thảo.\n"
                 f"------------------------------------------------------\n\n"
             )
-    if (req.compile_error_log or req.compile_error) and (req.compile_error_log or req.compile_error).strip():
+    if not image_exam and (req.compile_error_log or req.compile_error) and (req.compile_error_log or req.compile_error).strip():
         prompt += f"--- LOG LỖI BIÊN DỊCH GẦN NHẤT ---\n{(req.compile_error_log or req.compile_error).strip()}\n---------------------------------\n\n"
-    if req.current_latex and req.current_latex.strip():
+    if not image_exam and not (req.images and old_snippet) and req.current_latex and req.current_latex.strip():
         ctx = req.current_latex.strip()
         if len(ctx) > 25000:
             ctx = ctx[:12000] + "\n... [đoạn giữa được rút gọn] ...\n" + ctx[-12000:]
         prompt += f"--- NỘI DUNG TÀI LIỆU HIỆN TẠI ---\n{ctx}\n--------------------------------------------\n"
 
-    user_msg_lower = req.message.lower().strip()
-    cur_latex = req.current_latex or ""
-
     # ================= 1. HỆ THỐNG HỎI ĐÁP KHẢO THÍ & SƯ PHẠM (Q&A COPILOT) =================
-    if is_qa_request(req.message):
+    if not req.images and is_qa_request(req.message):
         # 1a. Kịch bản 3: Thống kê & Kiểm tra đề thi hiện tại trong current_latex
         if any(k in user_msg_lower for k in (
             "kiểm tra đề", "thống kê đề", "đủ câu chưa", "đã có bao nhiêu câu", "đề còn thiếu gì",
@@ -2010,13 +2327,14 @@ def composer_chat_endpoint(req: ChatRequest):
         # Mặc định giải đáp thông tin quy chế & sư phạm
         return generate_regulations_qa_response()
 
+    active_ai = selected_ai_service(default_ai_provider_service)
     has_active_ai_provider = bool(
-        default_ai_provider_service and
-        getattr(default_ai_provider_service, "api_key", None) and
-        str(default_ai_provider_service.api_key).strip()
+        active_ai and
+        getattr(active_ai, "api_key", None) and
+        str(active_ai.api_key).strip()
     )
 
-    if not has_active_ai_provider:
+    if not has_active_ai_provider and not req.images:
         # ================= 2. KIỂM TRA LỖI BIÊN DỊCH NẾU CÓ (OFFLINE) =================
         err_log = (req.compile_error_log or req.compile_error or "").strip()
         if err_log:
@@ -2041,10 +2359,10 @@ def composer_chat_endpoint(req: ChatRequest):
             return ChatResponse(reply=reply_msg, diff=d, diffs=direct_diffs)
 
     # Fast deterministic canonical 2025 templates router
-    if any(k in user_msg_lower for k in ("tạo đề", "chèn đề", "sinh đề", "mẫu đề", "trọn bộ đề", "3 phần chuẩn quốc gia")) or (
+    if not req.images and (any(k in user_msg_lower for k in ("tạo đề", "chèn đề", "sinh đề", "mẫu đề", "trọn bộ đề", "3 phần chuẩn quốc gia")) or (
         any(k in user_msg_lower for k in ("3 phần", "chuẩn quốc gia 2025", "trọn bộ", "đề thi chuẩn quốc gia")) and
         any(k in user_msg_lower for k in ("tạo", "chèn", "sinh", "viết", "cho tôi", "lập"))
-    ):
+    )):
         full_national_exam = r"""\noindent
 \begin{minipage}[t]{0.38\textwidth}
   \centering
@@ -2113,7 +2431,7 @@ $y = -(x-2)^2 + 1 \le 1$. Đạt được khi $x = 2$.
             suggested_latex=full_national_exam
         )
 
-    if any(k in user_msg_lower for k in ("tạo header", "tạo tiêu đề", "sở giáo dục", "tiêu đề 2 cột")):
+    if not req.images and any(k in user_msg_lower for k in ("tạo header", "tạo tiêu đề", "sở giáo dục", "tiêu đề 2 cột")):
         header_snippet = r"""\noindent
 \begin{minipage}[t]{0.38\textwidth}
   \centering
@@ -2141,7 +2459,7 @@ Họ và tên thí sinh: \dotfill\ Số báo danh: \dotfill\ \hfill \framebox{\t
 
     is_replace_cmd = any(k in user_msg_lower for k in ("thay", "đổi", "sửa", "chuyển", "replace")) or "câu" in user_msg_lower
 
-    if not is_replace_cmd and any(k in user_msg_lower for k in ("phần 1", "phần i")):
+    if not req.images and not is_replace_cmd and any(k in user_msg_lower for k in ("phần 1", "phần i")):
         s1_snippet = r"""\noindent\textbf{PHẦN I. Câu trắc nghiệm nhiều phương án lựa chọn.} \textit{Thí sinh trả lời từ câu 1 đến câu 12. Mỗi câu hỏi thí sinh chỉ chọn một phương án.}
 \begin{ex}
 Cho hàm số $y = f(x)$...
@@ -2159,7 +2477,7 @@ Lời giải chi tiết Phần I.
             suggested_latex=s1_snippet
         )
 
-    if not is_replace_cmd and any(k in user_msg_lower for k in ("phần 2", "phần ii")):
+    if not req.images and not is_replace_cmd and any(k in user_msg_lower for k in ("phần 2", "phần ii")):
         s2_snippet = r"""\noindent\textbf{PHẦN II. Câu trắc nghiệm đúng sai.} \textit{Thí sinh trả lời từ câu 1 đến câu 4. Trong mỗi ý a), b), c), d) ở mỗi câu, thí sinh chọn đúng hoặc sai.}
 \begin{ex}
 Cho hàm số $y = f(x)$... Xét tính đúng/sai:
@@ -2182,7 +2500,7 @@ Cho hàm số $y = f(x)$... Xét tính đúng/sai:
             suggested_latex=s2_snippet
         )
 
-    if not is_replace_cmd and any(k in user_msg_lower for k in ("phần 3", "phần iii")):
+    if not req.images and not is_replace_cmd and any(k in user_msg_lower for k in ("phần 3", "phần iii")):
         s3_snippet = r"""\noindent\textbf{PHẦN III. Câu trắc nghiệm trả lời ngắn.} \textit{Thí sinh trả lời từ câu 1 đến câu 6.}
 \begin{ex}
 Tính giá trị của biểu thức...
@@ -2198,12 +2516,12 @@ Lời giải chi tiết trả lời ngắn.
 
     # Attempt to query configured AI provider
     try:
-        if default_ai_provider_service and (default_ai_provider_service.api_key or default_ai_provider_service.provider in ("openai", "openrouter", "custom", "gemini")):
+        if has_active_ai_provider:
             # We can use the configured provider
-            provider = default_ai_provider_service.provider
-            model = default_ai_provider_service.model or ("gemini-3.8-flash-high" if provider == "custom" else "gpt-4o")
-            base_url = (default_ai_provider_service.base_url or ("http://armbian:8317/v1" if provider == "custom" else "")).strip()
-            api_key = default_ai_provider_service.api_key or ("123" if provider == "custom" else "gemini-mock-key")
+            provider = active_ai.provider
+            model = active_ai.model or ("gemini-3.8-flash-high" if provider == "custom" else "gpt-4o")
+            base_url = (active_ai.base_url or ("http://armbian:8317/v1" if provider == "custom" else "")).strip()
+            api_key = active_ai.api_key
 
             # Normalize base_url: if armbian or missing /v1, ensure /v1 is appended
             clean_base = base_url.rstrip('/')
@@ -2224,7 +2542,7 @@ Lời giải chi tiết trả lời ngắn.
                     "Content-Type": "application/json"
                 }
                 messages: List[Any] = [{"role": "system", "content": system_prompt}]
-                if req.history:
+                if req.history and not image_exam:
                     for h in req.history[-4:]:
                         messages.append({"role": h.role, "content": h.content})
                 user_content = [{"type": "text", "text": prompt}]
@@ -2235,22 +2553,30 @@ Lời giải chi tiết trả lời ngắn.
                 else:
                     messages.append({"role": "user", "content": prompt})
 
-                ai_timeout = float(getattr(default_ai_provider_service, "timeout", 60.0) or 60.0)
-                with httpx.Client(timeout=max(ai_timeout, 60.0)) as client:
+                ai_timeout = max(60.0, float(getattr(active_ai, "timeout", 60.0) or 60.0))
+                if req.images:
+                    return process_copilot_images(
+                        req, endpoint=endpoint, headers=headers, model=model, messages=messages,
+                        timeout=ai_timeout, image_exam=image_exam, report=report, cancelled=cancelled,
+                    )
+                with httpx.Client(timeout=ai_timeout) as client:
                     resp = client.post(endpoint, headers=headers, json={"model": model, "messages": messages, "temperature": 0.4})
                     if resp.status_code == 200:
-                        data = resp.json()
-                        reply_text = data["choices"][0]["message"]["content"]
-                        diffs = extract_all_diffs_from_text(reply_text, req.current_latex, user_message=req.message)
-                        diff = diffs[0] if diffs else None
-                        suggested_latex = None
-                        m_code = re.search(r'```(?:latex|tex)?\s*\n([\s\S]*?)```', reply_text)
-                        if m_code:
-                            suggested_latex = m_code.group(1).strip()
-                        return ChatResponse(reply=reply_text, diff=diff, diffs=diffs, suggested_latex=suggested_latex)
+                        reply_text, _ = read_copilot_reply(resp.json())
+                        if reply_text.strip():
+                            return copilot_chat_response(req, reply_text)
+                    logger.warning("Copilot provider returned HTTP %s", resp.status_code)
 
-    except Exception as e:
-        logger.warning(f"AI Provider call failed: {e}. Falling back to rule-based assistant.")
+    except TimeoutException:
+        logger.warning("Copilot provider timed out")
+    except Exception as error:
+        logger.warning("Copilot provider request failed: %s", type(error).__name__)
+
+    if req.images:
+        if not has_active_ai_provider:
+            return ChatResponse(reply="Cần cấu hình nhà cung cấp AI hỗ trợ hình ảnh để soạn đề từ ảnh.",
+                                image_processing_failed=True)
+        return image_failure("provider")
 
     # Smart offline / local fallback generator if AI provider is unconfigured or network failed
     user_msg_lower = req.message.lower()
@@ -2502,34 +2828,6 @@ Ta có $\lim_{x \to \pm\infty} \dfrac{2x - 1}{x + 1} = 2$, suy ra tiệm cận n
                 f"Bấm **Đồng ý** trên thanh gợi ý của khung soạn thảo để áp dụng thay thế."
             )
             return ChatResponse(reply=reply, diff=diff, diffs=[diff], suggested_latex=new_q)
-
-    # 2. Multimodal image query without question replacement
-    if req.images:
-        ex_snippet = r"""\begin{ex}[Phân tích từ ảnh đính kèm]
-Cho đồ thị hàm số hoặc hình vẽ nhận được từ ảnh đính kèm:
-\begin{center}
-  \begin{tikzpicture}[scale=0.7, >=stealth]
-    \draw[->, thick] (-3, 0) -- (3, 0) node[right] {$x$};
-    \draw[->, thick] (0, -3) -- (0, 3) node[above] {$y$};
-    \node[below left] at (0, 0) {$O$};
-    \draw[thick, red, smooth, domain=-2:2] plot (\x, {(\x)^2 - 2});
-  \end{tikzpicture}
-\end{center}
-Hàm số biểu diễn đồ thị trên là:
-\choice
-{\textbf{ $y = x^2 - 2$}}
-{$y = -x^2 + 2$}
-{$y = x^3 - 3x$}
-{$y = \dfrac{x+1}{x-1}$}
-\begin{loigiai}
-Dựa trên hình ảnh đồ thị parabol quay bề lõm lên trên với đỉnh $(0; -2)$, phương trình hàm số là $y = x^2 - 2$.
-\end{loigiai}
-\end{ex}"""
-        return ChatResponse(
-            reply=f"Tôi đã phân tích hình ảnh đính kèm và nhận dạng cấu trúc toán học. Dưới đây là đoạn mã câu hỏi LaTeX chuẩn ex_test được trích xuất từ ảnh:\n\n```latex\n{ex_snippet}\n```",
-            suggested_latex=ex_snippet,
-            diff=DiffSuggestion(action="replace", old_text="", new_text=ex_snippet, description="Thêm câu hỏi nhận dạng từ ảnh đính kèm")
-        )
 
     # Targeted edits (diff replacements)
     cur_latex = req.current_latex or ""

@@ -1,4 +1,3 @@
-import json
 import re
 import random
 import uuid
@@ -80,6 +79,7 @@ ANCHOR_KEYWORD_PATTERNS = [
 ]
 
 ANCHOR_REGEX = re.compile("|".join(ANCHOR_KEYWORD_PATTERNS), re.IGNORECASE)
+OPTION_REFERENCES = re.compile(r"\bcả\s+([A-F](?:\s*,\s*[A-F])*)\s+và\s+([A-F])\b", re.IGNORECASE)
 
 
 def is_anchor_option(opt: Any) -> bool:
@@ -118,11 +118,23 @@ def shuffle_options_with_anchor_rule(
         else:
             movable_options.append(opt)
 
-    # Permute movable options
-    _rnd.shuffle(movable_options)
-
-    # Fixed options stay at the end (position D for 4 options)
-    variant_options = movable_options + fixed_options
+    # Preserve the options referenced by an anchor such as "Cả A và B".
+    referenced = set()
+    for opt in fixed_options:
+        match = OPTION_REFERENCES.search(opt.content or "")
+        if match:
+            referenced.update(label.strip().upper() for label in match[1].split(","))
+            referenced.add(match[2].upper())
+    free_labels = labels[:len(movable_options)]
+    locked = {opt.label: opt for opt in movable_options if opt.label in referenced}
+    if locked.keys() - set(free_labels):
+        variant_options = sorted(options, key=lambda opt: opt.label)
+    else:
+        movable_options = [opt for opt in movable_options if opt.label not in locked]
+        _rnd.shuffle(movable_options)
+        shuffled = iter(movable_options)
+        variant_options = [locked[label] if label in locked else next(shuffled) for label in free_labels]
+        variant_options.extend(fixed_options)
 
     option_mapping: Dict[str, str] = {}
     correct_variant_label = ""
@@ -135,6 +147,33 @@ def shuffle_options_with_anchor_rule(
             correct_variant_label = new_label
 
     return variant_options, option_mapping, correct_variant_label
+
+
+def question_answer_key(question):
+    if question.item_format == "SINGLE_CHOICE":
+        return next((option.label for option in question.options if option.is_correct), "")
+    if question.item_format == "TRUE_FALSE_GROUP":
+        return ", ".join(f"{sub.label}-{'Đ' if sub.is_true else 'S'}" for sub in question.sub_statements)
+    if question.item_format == "SHORT_ANSWER":
+        return question.short_answer_key or (
+            question.sub_statements[0].correct_answer if question.sub_statements else ""
+        )
+    return ""
+
+
+def question_passage_id(question) -> Optional[str]:
+    return getattr(question, "passage_id", None) or getattr(question, "parent_id", None)
+
+
+def question_passage_content(question) -> Optional[str]:
+    content = getattr(question, "passage_content", None)
+    parent = getattr(question, "parent", None)
+    if content or not parent:
+        return content
+    return parent.passage_content or re.sub(
+        r"^\*{0,2}Ngữ liệu[^\n]*\bcho [Cc]âu[^\n]*:\*{0,2}\s*", "", parent.stem,
+        count=1,
+    )
 
 
 def generate_shuffled_variants(
@@ -155,6 +194,13 @@ def generate_shuffled_variants(
 
     if not variant_codes:
         variant_codes = ["101", "102", "103", "104"]
+
+    if len(set(variant_codes)) != len(variant_codes):
+        raise ValueError("Mã đề phải khác nhau.")
+    if any(not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,19}", code) for code in variant_codes):
+        raise ValueError("Mã đề chỉ gồm chữ cái, chữ số, dấu gạch ngang hoặc gạch dưới (tối đa 20 ký tự).")
+    if not master_exam.items:
+        raise ValueError("Đề gốc chưa có câu hỏi để trộn.")
 
     # Delete existing variants if re-shuffling
     db.query(ExamVariant).filter(ExamVariant.master_exam_id == master_exam_id).delete()
@@ -191,7 +237,7 @@ def generate_shuffled_variants(
             passage_groups: Dict[str, List[MasterExamItem]] = {}
 
             for it in sec_items:
-                pid = it.question.passage_id if it.question else None
+                pid = question_passage_id(it.question)
                 if pid:
                     passage_groups.setdefault(pid, []).append(it)
                 else:
@@ -212,25 +258,12 @@ def generate_shuffled_variants(
             # Process each question in this section
             for item in shuffled_sec_items:
                 q = item.question
-                opt_mapping_json = None
-                ans_key_str = ""
+                opt_mapping = None
+                ans_key_str = question_answer_key(q)
 
                 if q.item_format == "SINGLE_CHOICE" and q.options:
                     _, opt_mapping, correct_lbl = shuffle_options_with_anchor_rule(list(q.options), rng=variant_rng)
-                    opt_mapping_json = json.dumps(opt_mapping, ensure_ascii=False)
                     ans_key_str = correct_lbl
-                elif q.item_format == "TRUE_FALSE_GROUP" and q.sub_statements:
-                    # TRUE_FALSE affirmations: format e.g. "a-Đ, b-Đ, c-S, d-Đ"
-                    tf_parts = []
-                    for sub in q.sub_statements:
-                        tf_parts.append(f"{sub.label}-{'Đ' if sub.is_true else 'S'}")
-                    ans_key_str = ", ".join(tf_parts)
-                elif q.item_format == "SHORT_ANSWER":
-                    # Check first sub_statement correct_answer or stem regex
-                    if q.sub_statements and q.sub_statements[0].correct_answer:
-                        ans_key_str = q.sub_statements[0].correct_answer
-                    else:
-                        ans_key_str = "Đáp án tự luận/ngắn"
 
                 var_item = ExamVariantItem(
                     id=str(uuid.uuid4()),
@@ -254,43 +287,48 @@ def generate_shuffled_variants(
     return created_variants
 
 
+def answer_key_rows(master: MasterExam, variants: List[ExamVariant]) -> List[Dict[str, Any]]:
+    """Return keys in printed question order with both global and in-section positions."""
+    indexed_variants = {
+        variant.variant_code: {item.variant_order_index: item.answer_key for item in variant.items}
+        for variant in variants
+    }
+    rows = []
+    section_positions: Dict[int, int] = {}
+    for item in master.items:
+        index = item.order_index
+        section = item.section
+        section_positions[section] = section_positions.get(section, 0) + 1
+        row = {
+            "master_question_index": index,
+            "section": section,
+            "question_in_section": section_positions[section],
+            "item_format": item.question.item_format,
+            "master_answer_key": question_answer_key(item.question),
+        }
+        for code, keys in indexed_variants.items():
+            row[f"variant_{code}"] = keys.get(index) or "-"
+        rows.append(row)
+    return rows
+
+
 def get_answer_key_matrix(master_exam_id: str, db: Session) -> Dict[str, Any]:
-    """Generates the comprehensive Answer Key Matrix comparing Master and all Variants."""
-    master = db.query(MasterExam).filter(MasterExam.id == master_exam_id).first()
+    """Generate the answer key matrix comparing the master and all saved variants."""
+    master = db.get(MasterExam, master_exam_id)
     if not master:
         raise ValueError(f"MasterExam with id '{master_exam_id}' not found.")
 
-    variants = db.query(ExamVariant).filter(ExamVariant.master_exam_id == master_exam_id).all()
-    num_questions = master.total_questions
-
-    # Build matrix table: rows = question number 1..N, columns = [Master, 101, 102, 103, ...]
-    matrix_rows = []
-    quick_keys: Dict[str, Dict[int, str]] = {v.variant_code: {} for v in variants}
-
-    for q_num in range(1, num_questions + 1):
-        # Find master item
-        m_item = next((mi for mi in master.items if mi.order_index == q_num), None)
-        sec_num = m_item.section if m_item else 1
-        q_fmt = m_item.question.item_format if (m_item and m_item.question) else "SINGLE_CHOICE"
-
-        row: Dict[str, Any] = {
-            "master_question_index": q_num,
-            "section": sec_num,
-            "item_format": q_fmt,
-        }
-
-        for v in variants:
-            v_item = next((vi for vi in v.items if vi.variant_order_index == q_num), None)
-            ans = v_item.answer_key if v_item and v_item.answer_key else "-"
-            row[f"variant_{v.variant_code}"] = ans
-            quick_keys[v.variant_code][q_num] = ans
-
-        matrix_rows.append(row)
-
+    variants = master.variants
+    rows = answer_key_rows(master, variants)
     return {
         "master_exam_id": master.id,
         "master_title": master.title,
-        "variant_codes": [v.variant_code for v in variants],
-        "key_matrix": matrix_rows,
-        "quick_keys": quick_keys,
+        "variant_codes": [variant.variant_code for variant in variants],
+        "key_matrix": rows,
+        "quick_keys": {
+            variant.variant_code: {
+                row["master_question_index"]: row[f"variant_{variant.variant_code}"] for row in rows
+            }
+            for variant in variants
+        },
     }

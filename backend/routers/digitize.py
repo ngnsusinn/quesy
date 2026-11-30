@@ -3,18 +3,25 @@ import re
 import json
 import shutil
 import uuid
+from functools import partial
+from html import escape
+from urllib.parse import quote
 from pathlib import Path
 from typing import List, Optional, Any, Dict
 from pydantic import BaseModel, Field, ConfigDict
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, BackgroundTasks, status, Query
 from fastapi.responses import FileResponse, HTMLResponse
 from sqlalchemy.orm import Session
+from sqlalchemy import update
+from backend.config import settings
 from backend.database import get_db
-from backend.models import AIDigitizeJob, Question, QuestionOption, SubStatement, LearningOutcome
+from backend.models import AIDigitizeJob, Question, QuestionOption, SubStatement, LearningOutcome, User
 from backend.services.ai_parser import process_digitize_job, process_digitize_job_2pass, parse_document_file
 from backend.services.tagging_service import suggest_auto_tagging
 from backend.services.latex_converter import extract_and_convert_docx_content
 from backend.services.ai_provider_service import default_ai_provider_service
+from backend.services.admin_settings import selected_ai_service
+from backend.services.auth_service import get_current_active_user
 
 router = APIRouter(prefix="/api/v1/digitize", tags=["Digitize"])
 
@@ -25,6 +32,13 @@ STORAGE_ASSETS_DIR.mkdir(parents=True, exist_ok=True)
 
 # In-memory thread-safe progress tracker for real-time frontend status updates
 JOB_PROGRESS: Dict[str, Dict[str, Any]] = {}
+
+def get_owned_job(db: Session, job_id: str, user: User) -> AIDigitizeJob:
+    job = db.query(AIDigitizeJob).filter(AIDigitizeJob.id == job_id, AIDigitizeJob.owner_id == user.id).first()
+    if not job:
+        raise HTTPException(404, "Không tìm thấy tác vụ số hóa.")
+    return job
+
 
 def set_job_progress(job_id: str, percent: int, stage_text: str):
     """Updates live progress percentage and description for an AIDigitizeJob."""
@@ -74,7 +88,7 @@ class CommitOptionPayload(BaseModel):
 class CommitSubStatementPayload(BaseModel):
     label: str
     content: str
-    is_true: bool = False
+    is_true: Optional[bool] = None
     correct_answer: Optional[str] = None
     explanation: Optional[str] = None
     order_index: int = 0
@@ -90,6 +104,9 @@ class CommitQuestionItem(BaseModel):
     source_reference: Optional[str] = None
     options: Optional[List[CommitOptionPayload]] = []
     sub_statements: Optional[List[CommitSubStatementPayload]] = []
+    short_answer_value: Optional[str] = None
+    tolerance: float = Field(default=0, ge=0)
+    image_urls: List[str] = Field(default_factory=list)
 
 
 class CommitJobRequest(BaseModel):
@@ -139,9 +156,10 @@ async def upload_document(
     files: Optional[List[UploadFile]] = File(None),
     subject_id: Optional[str] = Form(None),
     grade_id: Optional[str] = Form(None),
-    pipeline_mode: str = Form("standard"),  # "standard" | "test_2pass"
+    pipeline_mode: str = Form("standard"),
     sync: bool = Form(False),  # Option to run synchronously if testing
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_active_user)
 ):
     """Upload DOCX/PDF/Image or multiple image pages, create AIDigitizeJob, trigger AI parsing worker.
     POST /api/v1/digitize/upload
@@ -157,6 +175,10 @@ async def upload_document(
             status_code=400,
             detail="Vui lòng chọn ít nhất một tệp (.docx, .pdf, .png, .jpg, .jpeg, .webp) để tải lên."
         )
+    if pipeline_mode not in {"standard", "test_2pass", "local"}:
+        raise HTTPException(422, "Chế độ số hóa không hợp lệ.")
+    if sum(f.size or 0 for f in uploaded_files) > settings.MAX_UPLOAD_SIZE_MB * 1024 * 1024:
+        raise HTTPException(413, f"Tổng dung lượng tệp vượt quá {settings.MAX_UPLOAD_SIZE_MB} MB.")
 
     # Validate extensions
     allowed = ["docx", "doc", "pdf", "png", "jpg", "jpeg", "webp", "txt"]
@@ -175,12 +197,15 @@ async def upload_document(
         Path(f.filename or "").suffix.lower().replace(".", "") in ["png", "jpg", "jpeg", "webp"]
         for f in uploaded_files
     )
+    if len(uploaded_files) > 1 and not is_multi_image:
+        raise HTTPException(400, "Chỉ có thể gửi nhiều tệp trong cùng lượt khi tất cả là ảnh.")
 
     display_name = f"{len(uploaded_files)} trang ảnh đề thi" if is_multi_image else (primary_file.filename or "unknown")
     job_type = "images" if is_multi_image else primary_ext
 
     # Create job in database
     job = AIDigitizeJob(
+        owner_id=user.id,
         filename=display_name,
         file_path="",
         file_type=job_type,
@@ -213,7 +238,11 @@ async def upload_document(
     db.commit()
 
     # Route worker task based on pipeline_mode
-    worker_fn = process_digitize_job_2pass if pipeline_mode == "test_2pass" else process_digitize_job
+    worker_fn = (
+        process_digitize_job_2pass if pipeline_mode == "test_2pass"
+        else partial(process_digitize_job, local_only=True) if pipeline_mode == "local"
+        else process_digitize_job
+    )
 
     JOB_PROGRESS[job.id] = {
         "percent": 0,
@@ -245,7 +274,8 @@ async def upload_document_test(
     subject_id: Optional[str] = Form(None),
     grade_id: Optional[str] = Form(None),
     sync: bool = Form(False),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_active_user)
 ):
     """Direct upload endpoint for Experimental 2-Pass Decoupled AI Digitization (Số hoá AI test).
     POST /api/v1/digitize/upload-test
@@ -258,7 +288,8 @@ async def upload_document_test(
         grade_id=grade_id,
         pipeline_mode="test_2pass",
         sync=sync,
-        db=db
+        db=db,
+        user=user,
     )
 
 
@@ -275,13 +306,12 @@ def get_cropped_asset(filename: str):
 
 
 @router.get("/jobs/{job_id}", response_model=DigitizeJobResponse)
-def get_job_status(job_id: str, db: Session = Depends(get_db)):
+def get_job_status(job_id: str, db: Session = Depends(get_db),
+                  user: User = Depends(get_current_active_user)):
     """Poll job status, confidence score, extracted JSON and preview URL.
     GET /api/v1/digitize/jobs/:job_id
     """
-    job = db.query(AIDigitizeJob).filter(AIDigitizeJob.id == job_id).first()
-    if not job:
-        raise HTTPException(status_code=404, detail="AIDigitizeJob not found")
+    job = get_owned_job(db, job_id, user)
 
     extracted_list = []
     if job.extracted_data:
@@ -302,7 +332,7 @@ def get_job_status(job_id: str, db: Session = Depends(get_db)):
     if parent_d.name == job.id and parent_d.exists():
         for f in sorted(parent_d.glob("*.*")):
             if f.suffix.lower() in [".png", ".jpg", ".jpeg", ".webp"]:
-                preview_images.append(f"/api/v1/digitize/jobs/{job.id}/files/{f.name}")
+                preview_images.append(f"/api/v1/digitize/jobs/{job.id}/files/{quote(f.name, safe='')}")
 
     total_pages = 1
     if preview_images:
@@ -317,9 +347,12 @@ def get_job_status(job_id: str, db: Session = Depends(get_db)):
 
     prog = JOB_PROGRESS.get(job.id, {})
     mode = prog.get("pipeline_mode", "standard")
-    if mode == "standard" and extracted_list and isinstance(extracted_list, list) and len(extracted_list) > 0:
-        if isinstance(extracted_list[0], dict) and extracted_list[0].get("_pipeline_mode") == "test_2pass":
-            mode = "test_2pass"
+    provenance = extracted_list[0] if extracted_list and isinstance(extracted_list[0], dict) else {}
+    mode = provenance.get("_pipeline_mode", mode)
+    active_ai = selected_ai_service(default_ai_provider_service)
+    provider = provenance.get("_ai_provider")
+    if not provider:
+        provider = active_ai.provider if mode != "local" and active_ai.is_configured() else "local_fallback"
 
     detected_figures = []
     for asset_f in sorted(STORAGE_ASSETS_DIR.glob(f"crop_{job.id}_*.*")):
@@ -347,8 +380,8 @@ def get_job_status(job_id: str, db: Session = Depends(get_db)):
         preview_url=f"/api/v1/digitize/jobs/{job.id}/preview",
         preview_images=preview_images,
         total_pages=total_pages,
-        ai_provider=default_ai_provider_service.provider if default_ai_provider_service.is_configured() else "local_fallback",
-        ai_model=default_ai_provider_service.model if default_ai_provider_service.is_configured() else "offline_rule_engine",
+        ai_provider=provider,
+        ai_model=active_ai.model if provider != "local_fallback" else "offline_rule_engine",
         pipeline_mode=mode,
         detected_figures=detected_figures,
         progress_percent=progress_percent,
@@ -357,19 +390,18 @@ def get_job_status(job_id: str, db: Session = Depends(get_db)):
 
 
 @router.get("/jobs/{job_id}/preview")
-def preview_job_document(job_id: str, db: Session = Depends(get_db)):
+def preview_job_document(job_id: str, db: Session = Depends(get_db),
+                  user: User = Depends(get_current_active_user)):
     """Serves the actual uploaded document directly for web browser preview.
     - PDF: native browser PDF streaming viewer with zoom and page controls.
     - Image: direct image stream.
     - DOCX: clean styled HTML preview with KaTeX mathematical formulas.
     GET /api/v1/digitize/jobs/:job_id/preview
     """
-    job = db.query(AIDigitizeJob).filter(AIDigitizeJob.id == job_id).first()
-    if not job:
-        raise HTTPException(status_code=404, detail="AIDigitizeJob not found")
+    job = get_owned_job(db, job_id, user)
 
     file_p = Path(job.file_path)
-    if not file_p.exists():
+    if not file_p.is_file():
         raise HTTPException(status_code=404, detail="Uploaded file not found on disk")
 
     ext = job.file_type.lower().replace(".", "")
@@ -378,7 +410,7 @@ def preview_job_document(job_id: str, db: Session = Depends(get_db)):
         return FileResponse(
             path=str(file_p),
             media_type="application/pdf",
-            headers={"Content-Disposition": f"inline; filename=\"{Path(job.filename or 'document.pdf').name}\""}
+            filename=Path(job.filename or 'document.pdf').name, content_disposition_type='inline'
         )
 
     if ext in ["png", "jpg", "jpeg", "webp"]:
@@ -386,7 +418,7 @@ def preview_job_document(job_id: str, db: Session = Depends(get_db)):
         return FileResponse(
             path=str(file_p),
             media_type=media_type,
-            headers={"Content-Disposition": f"inline; filename=\"{Path(job.filename or 'image').name}\""}
+            filename=Path(job.filename or 'image').name, content_disposition_type='inline'
         )
 
     if ext in ["docx", "doc"]:
@@ -401,13 +433,13 @@ def preview_job_document(job_id: str, db: Session = Depends(get_db)):
             if not line_str:
                 continue
             if line_str.startswith("PHẦN ") or line_str.startswith("BÀI THI:") or line_str.startswith("KỲ THI"):
-                body_html.append(f"<h3 style='margin: 18px 0 8px 0; color: #1e3a8a; font-size: 15px; font-weight: bold;'>{line_str}</h3>")
+                body_html.append(f"<h3 style='margin: 18px 0 8px 0; color: #1e3a8a; font-size: 15px; font-weight: bold;'>{escape(line_str)}</h3>")
             elif re.match(r"^Câu\s+\d+[\.\:]", line_str):
-                body_html.append(f"<div style='margin-top: 14px; font-weight: bold; color: #0f172a;'>{line_str}</div>")
+                body_html.append(f"<div style='margin-top: 14px; font-weight: bold; color: #0f172a;'>{escape(line_str)}</div>")
             elif re.match(r"^[A-D]\.", line_str):
-                body_html.append(f"<div style='margin-left: 18px; margin-top: 4px; color: #334155;'>{line_str}</div>")
+                body_html.append(f"<div style='margin-left: 18px; margin-top: 4px; color: #334155;'>{escape(line_str)}</div>")
             else:
-                body_html.append(f"<p style='margin: 6px 0; color: #1e293b;'>{line_str}</p>")
+                body_html.append(f"<p style='margin: 6px 0; color: #1e293b;'>{escape(line_str)}</p>")
 
         html_page = f"""<!DOCTYPE html>
 <html lang="vi">
@@ -441,14 +473,17 @@ def preview_job_document(job_id: str, db: Session = Depends(get_db)):
 
 
 @router.get("/jobs/{job_id}/files/{filename}")
-def serve_job_file(job_id: str, filename: str):
-    """Serves a specific page image or embedded asset for a digitize job."""
-    job_dir = STORAGE_UPLOADS_DIR / job_id
-    target_p = job_dir / filename
-    if not target_p.exists():
-        target_p = STORAGE_UPLOADS_DIR / f"{job_id}_{filename}"
-    if not target_p.exists():
-        raise HTTPException(status_code=404, detail="File not found")
+def serve_job_file(job_id: str, filename: str, db: Session = Depends(get_db),
+                   user: User = Depends(get_current_active_user)):
+    """Serve a page image from the requesting user's digitization."""
+    job = get_owned_job(db, job_id, user)
+    source = Path(job.file_path).resolve()
+    root = STORAGE_UPLOADS_DIR.resolve()
+    target_p = (source.parent / filename).resolve()
+    if (source.parent.name != job.id or not source.is_relative_to(root)
+            or target_p.parent != source.parent or not target_p.is_file()
+            or target_p.suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp"}):
+        raise HTTPException(404, "Không tìm thấy ảnh trang.")
 
     ext = target_p.suffix.lower().replace(".", "")
     media_type = "image/jpeg" if ext == "jpg" else f"image/{ext}"
@@ -459,29 +494,30 @@ def serve_job_file(job_id: str, filename: str):
 def commit_reviewed_questions(
     job_id: str,
     payload: Optional[CommitJobRequest] = None,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_active_user)
 ):
     """Commit reviewed questions from HITL studio into item bank with assigned YCCDs.
     POST /api/v1/digitize/jobs/:job_id/commit
     """
-    job = db.query(AIDigitizeJob).filter(AIDigitizeJob.id == job_id).first()
-    if not job:
-        raise HTTPException(status_code=404, detail="AIDigitizeJob not found")
+    job = get_owned_job(db, job_id, user)
 
+    if job.status != "EXTRACTED":
+        raise HTTPException(409, "Tài liệu phải ở trạng thái chờ hậu kiểm trước khi lưu.")
     items_to_commit: List[Dict[str, Any]] = []
 
-    if payload and payload.questions:
-        items_to_commit = [q.dict() for q in payload.questions]
+    if payload and payload.questions is not None:
+        items_to_commit = [q.model_dump() for q in payload.questions]
     elif job.extracted_data:
         try:
-            items_to_commit = json.loads(job.extracted_data)
-        except Exception:
+            items_to_commit = json.loads(job.extracted_data) if isinstance(job.extracted_data, str) else job.extracted_data
+        except json.JSONDecodeError:
             items_to_commit = []
 
     if not items_to_commit:
         raise HTTPException(
             status_code=400,
-            detail="No questions available to commit. Please ensure extraction succeeded or provide questions in payload."
+            detail="Chọn ít nhất một câu hỏi để lưu vào ngân hàng."
         )
 
     # Find a default YCCĐ if not specified
@@ -492,15 +528,45 @@ def commit_reviewed_questions(
 
     committed_ids = []
     q_status = payload.status if payload and payload.status else "APPROVED"
+    claimed = db.execute(
+        update(AIDigitizeJob).where(AIDigitizeJob.id == job_id, AIDigitizeJob.status == "EXTRACTED")
+        .values(status="COMPLETED")
+    )
+    if claimed.rowcount != 1:
+        raise HTTPException(409, "Lượt số hóa này đã được lưu.")
 
-    for item in items_to_commit:
+    for index, item in enumerate(items_to_commit, 1):
         yccd_id = item.get("learning_outcome_id") or default_yccd_id
+        if yccd_id:
+            outcome = db.query(LearningOutcome).filter(
+                (LearningOutcome.id == yccd_id) | (LearningOutcome.code == yccd_id)
+            ).first()
+            if not outcome:
+                raise HTTPException(422, f"Câu {index} có mã yêu cầu cần đạt không tồn tại.")
+            yccd_id = outcome.id
         archetype_id = item.get("problem_archetype_id")
         cog_level = item.get("cognitive_level", "RECOGNITION")
         fmt = item.get("item_format", "SINGLE_CHOICE")
         stem = item.get("stem", "")
         exp = item.get("explanation", "")
-        source_ref = item.get("source_reference", f"AI Digitized from {job.filename}")
+        source_ref = item.get("source_reference") or f"Số hóa từ {job.filename}"
+        if not isinstance(stem, str) or not stem.strip():
+            raise HTTPException(422, f"Câu {index} cần nội dung đề bài.")
+        raw_options = (item.get("options") or []) if fmt == "SINGLE_CHOICE" else []
+        raw_sub = (item.get("sub_statements") or []) if fmt == "TRUE_FALSE_GROUP" else []
+        short_answer = item.get("short_answer_value") or item.get("short_answer_key") or item.get("expected_answer")
+        if fmt == "SINGLE_CHOICE" and (
+            len(raw_options) != 4 or any(not (option.get("content") or "").strip() for option in raw_options)
+            or sum(bool(option.get("is_correct")) for option in raw_options) != 1
+        ):
+            raise HTTPException(422, f"Câu {index} cần 4 phương án và một đáp án đúng.")
+        if fmt == "TRUE_FALSE_GROUP" and (
+            len(raw_sub) != 4 or any(not (sub.get("content") or "").strip()
+                                      or not isinstance(sub.get("is_true"), bool) for sub in raw_sub)
+        ):
+            raise HTTPException(422, f"Câu {index} cần hậu kiểm đủ 4 mệnh đề Đúng/Sai.")
+        if fmt == "SHORT_ANSWER" and not str(short_answer or "").strip():
+            raise HTTPException(422, f"Câu {index} cần đáp án trả lời ngắn.")
 
         q = Question(
             subject_id=job.subject_id,
@@ -510,6 +576,9 @@ def commit_reviewed_questions(
             cognitive_level=cog_level,
             item_format=fmt,
             stem=stem,
+            short_answer_key=short_answer if fmt == "SHORT_ANSWER" else None,
+            tolerance=item.get("tolerance", 0),
+            image_urls=json.dumps(item.get("image_urls") or [], ensure_ascii=False),
             explanation=exp,
             source_reference=source_ref,
             status=q_status
@@ -519,7 +588,6 @@ def commit_reviewed_questions(
         committed_ids.append(q.id)
 
         # Options
-        raw_options = item.get("options", [])
         for idx, opt in enumerate(raw_options):
             db.add(QuestionOption(
                 question_id=q.id,
@@ -531,7 +599,6 @@ def commit_reviewed_questions(
             ))
 
         # Sub-statements
-        raw_sub = item.get("sub_statements", [])
         for idx, sub in enumerate(raw_sub):
             db.add(SubStatement(
                 question_id=q.id,
@@ -543,7 +610,6 @@ def commit_reviewed_questions(
                 order_index=sub.get("order_index", idx + 1)
             ))
 
-    job.status = "COMPLETED"
     db.commit()
 
     return CommitJobResponse(
@@ -602,7 +668,8 @@ def export_digitized_exam_pdf_endpoint(payload: ExportPdfPayload, db: Session = 
 def export_job_to_pdf_endpoint(
     job_id: str,
     math_format: str = Query("latex", description="latex math format"),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_active_user)
 ):
     """GET /api/v1/digitize/jobs/:job_id/export-pdf
     Exports questions extracted in a specific digitize job to PDF.
@@ -610,9 +677,7 @@ def export_job_to_pdf_endpoint(
     from backend.services.docx_exporter import generate_digitized_exam_pdf
     from backend.config import EXPORTS_DIR
 
-    job = db.query(AIDigitizeJob).filter(AIDigitizeJob.id == job_id).first()
-    if not job:
-        raise HTTPException(status_code=404, detail="Không tìm thấy tác vụ số hóa.")
+    job = get_owned_job(db, job_id, user)
 
     questions = []
     if job.extracted_data:

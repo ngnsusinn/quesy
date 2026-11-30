@@ -35,16 +35,13 @@ class Settings:
     # Environment & Security
     ENVIRONMENT: str = os.getenv("ENVIRONMENT", "development")
     DEBUG: bool = os.getenv("DEBUG", "true").lower() in ("true", "1", "yes")
-    SECRET_KEY: str = os.getenv(
-        "SECRET_KEY", "quesy-super-secret-key-production-change-required"
-    )
+    SECRET_KEY: str = os.getenv("SECRET_KEY", "")
+    ENABLE_DEMO_ACCOUNTS: bool = os.getenv("ENABLE_DEMO_ACCOUNTS", "false").lower() in ("true", "1", "yes")
 
     # Database Configuration
-    # Defaults to local SQLite in storage/ directory, PostgreSQL fully compatible
-    DEFAULT_SQLITE_PATH: Path = STORAGE_DIR / "quesy.db"
-    DATABASE_URL: str = os.getenv(
-        "DATABASE_URL", f"sqlite:///{DEFAULT_SQLITE_PATH.as_posix()}"
-    )
+    DATABASE_URL: str = os.getenv("DATABASE_URL", "").strip()
+    DATABASE_SSL_CA_PEM: str = os.getenv("DATABASE_SSL_CA_PEM", "")
+    DATABASE_SSL_VERIFY_IDENTITY: bool = os.getenv("DATABASE_SSL_VERIFY_IDENTITY", "true").lower() != "false"
 
     # Storage Paths
     BASE_DIR: Path = BASE_DIR
@@ -81,7 +78,6 @@ class Settings:
         or os.getenv("OPENAI_API_KEY", "")
         or os.getenv("ANTHROPIC_API_KEY", "")
         or os.getenv("OPENROUTER_API_KEY", "")
-        or "123"
     )
     AI_MODEL: str = os.getenv("AI_MODEL", "gemini-3.8-flash-high")
     AI_BASE_URL: str = os.getenv("AI_BASE_URL", "http://armbian:8317/v1")

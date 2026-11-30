@@ -1,0 +1,20 @@
+\documentclass[12pt,a4paper]{article}
+\usepackage{fontspec}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage[left=1.5cm,right=1.5cm,top=1.5cm,bottom=1.5cm]{geometry}
+\usepackage{multicol}
+\usepackage{tikz,tkz-tab}
+\usepackage{tcolorbox}
+\tcbuselibrary{skins,breakable,xparse}
+\usepackage[dethi]{ex_test}
+
+\begin{document}
+\begin{ex}
+Đề kiểm tra. Tính $\dfrac{1}{2} + \dfrac{1}{2}$.
+\choice{0}{\True 1}{2}{3}
+\end{ex}
+\begin{tikzpicture}
+  \tkzTabInit{$x$/1,$f(x)$/1}{$0$,$1$}
+  \tkzTabVar{-/$0$,+/$1$}
+\end{tikzpicture}
+\end{document}

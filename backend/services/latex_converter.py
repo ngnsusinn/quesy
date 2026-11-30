@@ -296,6 +296,140 @@ def clean_variation_array(latex_str: str) -> str:
 
 
 
+_TEX_FIELD_TOKEN = re.compile(r"\\[^\r\n]|%[^\r\n]*|[{}\[\],/]")
+_TEX_FIELD_SPACE = re.compile(r"(?:\s|%[^\r\n]*)*")
+_TKZ_COMMAND = re.compile(
+    r"\\(?:begin\{(?P<literal>verbatim\*?|lstlisting|minted)\}[\s\S]*?\\end\{(?P=literal)\}|"
+    r"verb\*?(?P<delimiter>[^A-Za-z\s])[^\r\n]*?(?P=delimiter)|"
+    r"(?P<picture>begin|end)\s*\{tikzpicture\}|"
+    r"tkzTab(?P<command>Init|Line|Var)(?![A-Za-z])|[A-Za-z]+|[^\r\n])|%[^\r\n]*"
+)
+
+
+def _tkz_argument(text: str, start: int, opener: str = "{") -> Optional[Tuple[int, int]]:
+    """Get the contents of a TeX argument, ignoring escaped delimiters and comments."""
+    start = _TEX_FIELD_SPACE.match(text, start).end()
+    if text[start:start + 1] != opener:
+        return None
+    stack = ["}" if opener == "{" else "]"]
+    for match in _TEX_FIELD_TOKEN.finditer(text, start + 1):
+        token = match.group()
+        if token == stack[-1]:
+            stack.pop()
+            if not stack:
+                return start + 1, match.start()
+        elif token == "{":
+            stack.append("}")
+        elif token == "[" and stack[-1] == "]":
+            stack.append("]")
+    return None
+
+
+def _split_tkz_fields(text: str, delimiter: str) -> List[str]:
+    """Split package lists at top-level delimiters, keeping the original cell text."""
+    fields = []
+    depth = start = 0
+    for match in _TEX_FIELD_TOKEN.finditer(text):
+        token = match.group()
+        if token == "{":
+            depth += 1
+        elif token == "}":
+            depth -= 1
+        elif token == delimiter and depth == 0:
+            fields.append(text[start:match.start()])
+            start = match.end()
+    return fields + [text[start:]]
+
+
+def _merge_tkz_limits(first: str, second: str, *, at_discontinuity: bool = False) -> Optional[str]:
+    left = _split_tkz_fields(first, "/")
+    right = _split_tkz_fields(second, "/")
+    if len(left) != 2 or len(right) != 2 or not left[1].strip() or not right[1].strip():
+        return None
+    left_kind, right_kind = left[0].strip(), right[0].strip()
+    explicit_sides = left_kind in {"+D", "-D"} and right_kind in {"D+", "D-"}
+    if not explicit_sides:
+        positions = {"+", "-", "+D", "-D", "D+", "D-"}
+        if not (at_discontinuity and left_kind in positions and right_kind in positions
+                and "D" in left_kind + right_kind):
+            return None
+    kind = left_kind.strip("D") + "D" + right_kind.strip("D")
+    left_label = left[0].replace(left_kind, kind, 1)
+    right_value = right[0].replace(right_kind, "", 1) + right[1]
+    return "/".join((left_label, left[1], right_value))
+
+
+def _repair_tkz_variation_row(row: str, columns: int, discontinuities: set[int]) -> str:
+    cells = _split_tkz_fields(row, ",")
+    extra = len(cells) - columns
+    if not 0 < extra <= columns - 2:
+        return row
+
+    # Explicit left/right pairs can be joined even on tables without a derivative row.
+    explicit = {}
+    for index in range(1, len(cells) - 2):
+        joined = _merge_tkz_limits(cells[index], cells[index + 1])
+        if joined is not None:
+            explicit[index] = joined
+    explicit_columns = [index - preceding for preceding, index in enumerate(explicit)]
+    if len(explicit) == extra and (
+        not discontinuities or all(column in discontinuities for column in explicit_columns)
+    ):
+        return ",".join(explicit.get(i, cell) for i, cell in enumerate(cells) if i - 1 not in explicit)
+
+    # Some AI output uses an ordinary cell followed by a one-sided marker.
+    # Repair it only when the sign row identifies a unique matching column.
+    if extra == 1:
+        candidates = {}
+        for index in discontinuities:
+            if not 1 <= index < columns - 1:
+                continue
+            joined = _merge_tkz_limits(cells[index], cells[index + 1], at_discontinuity=True)
+            if joined is not None:
+                candidates[index] = joined
+        if len(candidates) == 1:
+            index, joined = candidates.popitem()
+            return ",".join(cells[:index] + [joined] + cells[index + 2:])
+    return row
+
+
+def normalize_variation_tables(text: str) -> str:
+    r"""Join split one-sided limits in \tkzTabVar when the column pairing is clear."""
+    if r"\tkzTabVar" not in text:
+        return text
+    pictures = []
+    replacements = []
+    for match in _TKZ_COMMAND.finditer(text):
+        picture = match["picture"]
+        if picture == "begin":
+            pictures.append((0, set()))
+        elif picture == "end" and pictures:
+            pictures.pop()
+        elif pictures and (command := match["command"]):
+            start = match.end()
+            options = _tkz_argument(text, start, "[")
+            arg = _tkz_argument(text, options[1] + 1 if options else start)
+            if arg is None:
+                continue
+            columns, discontinuities = pictures[-1]
+            if command == "Init":
+                nodes = _tkz_argument(text, arg[1] + 1)
+                columns = len(_split_tkz_fields(text[nodes[0]:nodes[1]], ",")) if nodes else 0
+                pictures[-1] = (columns, set())
+            elif command == "Line" and columns:
+                signs = _split_tkz_fields(text[arg[0]:arg[1]], ",")
+                discontinuities = {i for i, sign in enumerate(signs[::2]) if sign.strip() == "d"}
+                pictures[-1] = (columns, discontinuities if len(signs) == 2 * columns - 1 else set())
+            elif command == "Var" and columns:
+                row = text[arg[0]:arg[1]]
+                fixed = _repair_tkz_variation_row(row, columns, discontinuities)
+                if fixed != row:
+                    replacements.append((*arg, fixed))
+    for start, end, fixed in reversed(replacements):
+        text = text[:start] + fixed + text[end:]
+    return text
+
+
 def sanitize_latex_for_xetex(text: str) -> str:
     """
     Sanitizes raw text/LaTeX for XeTeX compilation:
@@ -306,7 +440,7 @@ def sanitize_latex_for_xetex(text: str) -> str:
     if not text:
         return ""
 
-    s = text
+    s = normalize_variation_tables(text)
     protected_tokens: List[str] = []
 
     def _protect(m: re.Match) -> str:
@@ -376,7 +510,7 @@ def sanitize_latex(text: str) -> str:
     s = text
 
     # -1. Automatically convert any legacy/AI \\begin{array} variation table into native TikZ tkz-tab
-    s = convert_variation_array_to_tkz_tab(s)
+    s = normalize_variation_tables(convert_variation_array_to_tkz_tab(s))
 
     # 0. Clean off any redundant \begin{center} and \end{center} tags
     s = re.sub(r'\\+(?:begin|end)\{center\}', '', s)

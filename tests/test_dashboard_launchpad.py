@@ -34,7 +34,8 @@ def test_dashboard_launchpad_elements_and_structure():
 
     # 1. Tab Dashboard
     assert 'id="tab-dashboard"' in html_content, "Phải tồn tại section #tab-dashboard"
-    assert 'class="tab-pane active space-y-6"' in html_content, "Tab dashboard phải có class 'tab-pane active'"
+    assert 'id="app-shell" hidden inert' in html_content
+    assert 'id="tab-dashboard" class="tab-pane hidden' in html_content
 
     # 2. 4 Quick Action Launchpad cards
     assert "apple-quick-card" in html_content, "Phải sử dụng class apple-quick-card cho các thẻ khởi chạy nhanh"

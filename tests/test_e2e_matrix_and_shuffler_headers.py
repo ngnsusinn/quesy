@@ -31,6 +31,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from backend.main import app
+from factories import create_browser_account
 
 
 def find_free_port():
@@ -46,7 +47,7 @@ class ServerThread(threading.Thread):
         super().__init__(daemon=True)
         self.host = host
         self.port = port
-        config = uvicorn.Config(app, host=host, port=port, log_level="warning")
+        config = uvicorn.Config(app, host=host, port=port, log_level="warning", timeout_graceful_shutdown=5)
         self.server = uvicorn.Server(config)
 
     def run(self):
@@ -54,6 +55,7 @@ class ServerThread(threading.Thread):
 
     def stop(self):
         self.server.should_exit = True
+        self.join(timeout=20)
 
 
 def test_matrix_and_shuffler_headers_e2e():
@@ -91,6 +93,7 @@ def test_matrix_and_shuffler_headers_e2e():
                 pytest.skip(f"Could not launch browser for E2E test: {e}")
             context = browser.new_context(viewport={"width": 1440, "height": 900})
             page = context.new_page()
+            create_browser_account(page, f"http://{host}:{port}")
 
             page.on("console", lambda msg: console_errors.append(f"[{msg.type}] {msg.text}") if msg.type in ["error"] else None)
             page.on("pageerror", lambda exc: console_errors.append(f"[pageerror] {exc}"))
@@ -169,6 +172,227 @@ def test_matrix_and_shuffler_headers_e2e():
             print("ALL MATRIX & SHUFFLER HEADER E2E TESTS PASSED (100% VERIFIED)")
             print("=" * 70)
 
+            browser.close()
+    finally:
+        server.stop()
+
+
+def test_matrix_to_shuffled_pdf_e2e(tmp_path, monkeypatch):
+    import zipfile
+    import pymupdf
+    from playwright.sync_api import expect
+    from backend.services.docx_exporter import find_browser_executable
+
+    browser_path = find_browser_executable()
+    if not browser_path:
+        pytest.skip("Chromium is required for PDF export")
+
+    monkeypatch.setattr("backend.services.docx_exporter.compile_latex_to_pdf",
+                        lambda *args, **kwargs: (False, "Tectonic unavailable", 0))
+    host, port = "127.0.0.1", find_free_port()
+    base_url = f"http://{host}:{port}"
+    server = ServerThread(host, port)
+    server.start()
+
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(executable_path=str(browser_path), headless=True)
+            page = browser.new_page(accept_downloads=True, viewport={"width": 1280, "height": 850})
+            create_browser_account(page, base_url)
+            errors = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            try:
+                page.goto(base_url + "/matrix", wait_until="domcontentloaded")
+                page.locator("#matrix-select-preset").select_option("thpt2025")
+                expect(page.locator("#btn-matrix-generate-master")).to_be_enabled()
+                page.locator("#matrix-param-name").fill("Kiểm thử đề Toán")
+                page.locator("#matrix-param-time").select_option("50")
+                total = page.locator("#matrix-foot-grand").inner_text()
+                page.locator("#matrix-search-archetype").fill("khong co ket qua")
+                expect(page.locator("#matrix-foot-grand")).to_have_text(total)
+                page.locator("#matrix-search-archetype").fill("")
+
+                with page.expect_response(lambda r: r.url.endswith("/api/v1/matrices") and r.request.method == "POST") as saved:
+                    page.get_by_role("button", name="Lưu ma trận", exact=True).click()
+                matrix = saved.value.json()
+                assert saved.value.status == 201
+                assert matrix["duration_minutes"] == 50
+                assert len(matrix["items"]) > 1
+
+                with page.expect_download() as spec_download:
+                    page.get_by_role("button", name="Tải PDF (A4)").click()
+                spec = tmp_path / "matrix.pdf"
+                spec_download.value.save_as(spec)
+                with pymupdf.open(spec) as doc:
+                    assert "BẢN ĐẶC TẢ MA TRẬN ĐỀ THI" in doc[0].get_text()
+                    assert "Kiểm thử đề Toán" in doc[0].get_text()
+                    assert "Nhận biết" in doc[0].get_text()
+                    assert "N/A" not in doc[0].get_text()
+                    doc[0].get_pixmap().save(tmp_path / "matrix.png")
+
+                page.locator("#btn-matrix-generate-master").click()
+                expect(page).to_have_url(base_url + "/shuffler")
+                expect(page.locator("#shuffler-meta-duration")).to_have_text("50 phút")
+                expect(page.locator("#shuffler-matrix-stock")).to_contain_text("câu khả dụng")
+                page.locator("#shuffler-variant-count").select_option("2")
+                page.locator("#btn-shuffle-exam").click()
+                page.locator("#btn-var-102").click()
+                expect(page.locator("#btn-label-active-pdf")).to_have_text("Tải PDF mã 102")
+                preview = page.locator("#variant-items-container").inner_text()
+                assert "Phần 1 · Câu 1" in preview
+
+                with page.expect_download() as variant_download:
+                    page.get_by_role("button", name="Tải PDF mã 102").click()
+                exam_pdf = tmp_path / "exam.pdf"
+                variant_download.value.save_as(exam_pdf)
+                with pymupdf.open(exam_pdf) as doc:
+                    text = "\n".join(sheet.get_text() for sheet in doc)
+                    assert "KIỂM THỬ ĐỀ TOÁN" in text and "Mã đề: 102" in text
+                    assert "50 phút" in text and "Câu 1." in text
+                    if "quần thể vi khuẩn" in preview:
+                        assert "Ngữ liệu chung." in text
+                    assert all(token not in text for token in (r"\textbf", r"\choice", "<div", "[Đ]", "[S]"))
+                    for sheet in doc:
+                        sheet.get_pixmap().save(tmp_path / f"exam-{sheet.number + 1}.png")
+
+                with page.expect_download(timeout=60000) as zip_download:
+                    page.get_by_role("button", name="Tải gói ZIP").click()
+                package = tmp_path / "exam.zip"
+                zip_download.value.save_as(package)
+                with zipfile.ZipFile(package) as archive:
+                    assert set(archive.namelist()) == {
+                        "De_101.pdf", "De_102.pdf", "LoiGiai_101.pdf", "LoiGiai_102.pdf",
+                        "BangDapAn_TongHop.pdf", "BangDapAn_TongHop.csv", "Phieu_Tra_Loi_Trac_Nghiem_2025.pdf",
+                    }
+                    with pymupdf.open(stream=archive.read("De_102.pdf")) as variant:
+                        assert "\n".join(sheet.get_text() for sheet in variant) == text
+                    with pymupdf.open(stream=archive.read("LoiGiai_102.pdf")) as solution:
+                        assert "Đáp án:" in "\n".join(sheet.get_text() for sheet in solution)
+                        solution[0].get_pixmap().save(tmp_path / "solution.png")
+                    with pymupdf.open(stream=archive.read("BangDapAn_TongHop.pdf")) as keys:
+                        assert "Phần" in keys[0].get_text() and "Mã 102" in keys[0].get_text()
+                        keys[0].get_pixmap().save(tmp_path / "keys.png")
+
+                master_id = page.locator("#shuffler-select-master-exam").input_value()
+                page.reload(wait_until="domcontentloaded")
+                page.locator("#shuffler-select-master-exam").select_option(master_id)
+                page.locator("#btn-var-102").click()
+                assert page.locator("#variant-items-container").inner_text() == preview
+
+                shortage = page.request.post(base_url + "/api/v1/matrices", data={
+                    **matrix, "title": "Ma trận thiếu câu",
+                    "items": [{**item, "quantity": 50} if index == 0 else item
+                              for index, item in enumerate(matrix["items"])],
+                })
+                assert shortage.status == 201
+                page.reload(wait_until="domcontentloaded")
+                page.locator("#shuffler-select-matrix").select_option(shortage.json()["id"])
+                expect(page.locator("#shuffler-partial-label")).to_be_visible()
+                expect(page.locator("#btn-shuffler-gen-matrix")).to_be_disabled()
+                page.locator("#shuffler-allow-partial").check()
+                expect(page.locator("#btn-shuffler-gen-matrix")).to_be_enabled()
+                page.set_viewport_size({"width": 390, "height": 850})
+                expect(page.locator("#shuffler-select-matrix")).to_be_visible()
+                assert not errors
+            finally:
+                browser.close()
+    finally:
+        server.stop()
+
+
+def test_login_gate_and_shared_forms_e2e(tmp_path):
+    from playwright.sync_api import expect
+    from backend.services.docx_exporter import find_browser_executable
+
+    browser_path = find_browser_executable()
+    if not browser_path:
+        pytest.skip("Chromium is required for the browser test")
+
+    host, port = "127.0.0.1", find_free_port()
+    base_url = f"http://{host}:{port}"
+    server = ServerThread(host, port)
+    server.start()
+
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(executable_path=str(browser_path), headless=True)
+            context = browser.new_context(viewport={"width": 390, "height": 844})
+            page = context.new_page()
+            errors = []
+            requests = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.on("request", lambda request: requests.append(request.url))
+            credentials = create_browser_account(page, base_url)
+            assert page.request.post(base_url + "/api/v1/auth/logout").ok
+
+            for route in ("/", "/composer", "/matrix", "/shuffler", "/grading", "/bank"):
+                page.goto(base_url + route, wait_until="domcontentloaded")
+                expect(page.get_by_role("heading", name="Đăng nhập")).to_be_visible()
+                expect(page.locator("#auth-form")).to_be_visible()
+                expect(page.locator("#app-shell")).to_be_hidden()
+            assert not any("/api/v1/" in url and "/api/v1/auth/" not in url for url in requests)
+
+            page.get_by_role("button", name="Đăng ký", exact=True).click()
+            expect(page.locator("#auth-form").get_by_label("Họ và tên", exact=True)).to_be_visible()
+            expect(page.get_by_label("Mật khẩu", exact=True)).to_have_attribute("autocomplete", "new-password")
+            page.get_by_role("button", name="Đăng nhập", exact=True).click()
+            page.get_by_label("Email", exact=True).fill(credentials["email"])
+            page.get_by_label("Mật khẩu", exact=True).fill("wrong-password")
+            page.get_by_role("button", name="Đăng nhập", exact=True).click()
+            expect(page.get_by_role("alert")).to_have_text("Email hoặc mật khẩu chưa đúng.")
+            page.screenshot(path=str(tmp_path / "mobile-login.png"))
+
+            password = page.get_by_label("Mật khẩu", exact=True)
+            password.fill(credentials["password"])
+            password.press("Enter")
+            expect(page).to_have_url(base_url + "/bank")
+            expect(page.locator("#tab-itembank")).to_be_visible()
+            assert page.evaluate("localStorage.getItem('quesy_token')") is None
+            page.locator("#auth-profile-trigger").focus()
+            expect(page.locator("#auth-profile-trigger")).to_be_focused()
+
+            opener = page.get_by_role("button", name="Thêm câu hỏi", exact=True)
+            opener.click()
+            dialog = page.get_by_role("dialog", name="Thêm câu hỏi")
+            expect(dialog).to_be_visible()
+            expect(dialog.get_by_label("Nội dung câu hỏi", exact=False)).to_be_visible()
+            expect(dialog.get_by_role("button", name="Đóng hộp thoại")).to_be_focused()
+            page.keyboard.press("Shift+Tab")
+            expect(dialog.get_by_role("button", name="Lưu câu hỏi")).to_be_focused()
+            page.keyboard.press("Enter")
+            expect(dialog.get_by_role("alert")).to_have_text("Nhập nội dung câu hỏi.")
+            expect(dialog.get_by_label("Nội dung câu hỏi", exact=False)).to_be_focused()
+            page.screenshot(path=str(tmp_path / "mobile-question-form.png"))
+            page.keyboard.press("Escape")
+            expect(dialog).to_be_hidden()
+            expect(opener).to_be_focused()
+
+            page.locator("#nav-btn-matrix").click()
+            title = page.get_by_label("Tên kỳ thi / bài thi", exact=True)
+            expect(title).to_be_visible()
+            page.locator("#nav-btn-shuffler").click()
+            selector = page.get_by_label("Đề gốc đã lưu", exact=True)
+            expect(selector).to_be_visible()
+            assert title.evaluate("el => getComputedStyle(el).borderRadius") == selector.evaluate(
+                "el => getComputedStyle(el).borderRadius"
+            )
+            page.locator("#nav-btn-grading").click()
+            expect(page.get_by_label("Lớp học", exact=True)).to_be_visible()
+            page.screenshot(path=str(tmp_path / "mobile-grading.png"))
+            page.locator("#nav-btn-composer").click()
+            expect(page.locator("#composer-left-col")).to_be_visible()
+            expect(page.locator("#composer-right-col")).to_be_visible()
+            assert page.locator("#composer-right-col").bounding_box()["height"] > 300
+
+            second_tab = context.new_page()
+            second_tab.goto(base_url + "/matrix", wait_until="domcontentloaded")
+            expect(second_tab.locator("#tab-matrix")).to_be_visible()
+            page.get_by_role("button", name="Tài khoản", exact=True).click()
+            page.get_by_role("button", name="Đăng xuất", exact=True).click()
+            expect(page.get_by_role("heading", name="Đăng nhập")).to_be_visible()
+            expect(second_tab.locator("#auth-form")).to_be_visible()
+            expect(second_tab.locator("#app-shell")).to_be_hidden()
+            assert not errors
             browser.close()
     finally:
         server.stop()

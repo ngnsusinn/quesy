@@ -16,7 +16,10 @@ import time
 import socket
 import threading
 import shutil
+import json
 from pathlib import Path
+from types import SimpleNamespace
+import httpx
 import pytest
 import uvicorn
 
@@ -32,6 +35,41 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from backend.main import app
+from factories import create_browser_account
+from backend.routers import composer
+
+
+def mock_vision_response(monkeypatch, latex, expected_images, fallback_pages=None):
+    calls = 0
+
+    def reply(request):
+        nonlocal calls
+        calls += 1
+        messages = json.loads(request.content)["messages"]
+        parts = messages[-1]["content"]
+        count = sum(part["type"] == "image_url" for part in parts)
+        content = latex
+        if fallback_pages is not None and calls > 1:
+            page = calls - 2
+            if page >= len(fallback_pages):
+                return httpx.Response(504)
+            assert count == (2 if page + 1 < len(fallback_pages) else 1)
+            content = fallback_pages[page]
+        else:
+            assert count == expected_images
+            if fallback_pages is not None:
+                return httpx.Response(504)
+        fence = "\x60" * 3
+        return httpx.Response(200, json={
+            "choices": [{"message": {"content": f"{fence}latex\n{content}\n{fence}"}, "finish_reason": "stop"}],
+        })
+
+    monkeypatch.setattr(composer, "default_ai_provider_service", SimpleNamespace(
+        api_key="configured-test-key", provider="custom", model="test", base_url="http://ai.test/v1", timeout=60,
+    ))
+    monkeypatch.setattr(composer, "httpx", SimpleNamespace(
+        Client=lambda **kwargs: httpx.Client(transport=httpx.MockTransport(reply), **kwargs)
+    ))
 
 
 def find_free_port():
@@ -47,7 +85,7 @@ class ServerThread(threading.Thread):
         super().__init__(daemon=True)
         self.host = host
         self.port = port
-        config = uvicorn.Config(app, host=host, port=port, log_level="warning")
+        config = uvicorn.Config(app, host=host, port=port, log_level="warning", timeout_graceful_shutdown=5)
         self.server = uvicorn.Server(config)
 
     def run(self):
@@ -55,9 +93,14 @@ class ServerThread(threading.Thread):
 
     def stop(self):
         self.server.should_exit = True
+        self.join(timeout=20)
 
 
-def test_e2e_composer_blind_audit():
+def test_e2e_composer_blind_audit(monkeypatch):
+    mock_vision_response(monkeypatch, r"""\begin{ex}
+Cho hình lập phương $ABCD.A'B'C'D'$. Vectơ nào song song với $\overrightarrow{AB}$?
+\choice{\True $\overrightarrow{DC}$}{$\overrightarrow{AD}$}{$\overrightarrow{AC}$}{$\overrightarrow{AA'}$}
+\end{ex}""", expected_images=1)
     port = find_free_port()
     server = ServerThread("127.0.0.1", port)
     server.start()
@@ -88,6 +131,7 @@ def test_e2e_composer_blind_audit():
 
             context = browser.new_context(viewport={"width": 1440, "height": 900})
             page = context.new_page()
+            create_browser_account(page, f"http://127.0.0.1:{port}")
 
             page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
             page.on("dialog", lambda dialog: dialog.accept())
@@ -308,14 +352,12 @@ def test_e2e_composer_blind_audit():
     print("\n[E2E AUDIT] ALL 6 SCENARIOS PASSED 100% WITH ZERO ERRORS.\n")
 
 
-def test_e2e_composer_multimodal_quota_guard_and_armbian_ai():
-    """Anti-Regression E2E Test:
-    1. Attach 4 images into composer chat.
-    2. Submit prompt 'giúp tôi soạn lại đề thi này' calling live armbian:8317 AI endpoint.
-    3. Assert ZERO LocalStorage QuotaExceededError and ZERO 'Setting the value exceeded the quota' errors.
-    4. Assert total LocalStorage footprint remains < 50KB.
-    5. Assert AI response renders in chat with zero console.error exceptions.
-    """
+def test_e2e_composer_multimodal_quota_guard_and_full_exam(monkeypatch):
+    """Recover 22 questions after the provider times out on the four-page request."""
+    questions = [rf"\begin{{ex}}Tính ${i}+1$.\shortans{{{i + 1}}}\end{{ex}}" for i in range(1, 23)]
+    pages = ["\n".join(questions[start:start + 6]) for start in range(0, 22, 6)]
+    latex = "\n\n".join(pages)
+    mock_vision_response(monkeypatch, latex, expected_images=4, fallback_pages=pages)
     port = find_free_port()
     server = ServerThread("127.0.0.1", port)
     server.start()
@@ -346,6 +388,7 @@ def test_e2e_composer_multimodal_quota_guard_and_armbian_ai():
 
             context = browser.new_context(viewport={"width": 1440, "height": 900})
             page = context.new_page()
+            create_browser_account(page, f"http://127.0.0.1:{port}")
 
             page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
 
@@ -361,14 +404,14 @@ def test_e2e_composer_multimodal_quota_guard_and_armbian_ai():
             print("[E2E QUOTA & AI] Attaching 4 exam page images to composer chat...")
             page.evaluate("""
                 () => {
-                    const validPngs = [
-                        'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
-                        'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
-                        'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPj/HwADBwIAMCbHYQAAAABJRU5ErkJggg==',
-                        'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg=='
-                    ];
-                    validPngs.forEach((png, idx) => {
-                        app.composer.addAttachedImage(png, 'de_thi_trang_' + (idx + 1) + '.png');
+                    const canvas = document.createElement('canvas');
+                    canvas.width = 64;
+                    canvas.height = 32;
+                    const context = canvas.getContext('2d');
+                    ['red', 'blue', 'green', 'black'].forEach((color, idx) => {
+                        context.fillStyle = color;
+                        context.fillRect(0, 0, canvas.width, canvas.height);
+                        app.composer.addAttachedImage(canvas.toDataURL(), 'de_thi_trang_' + (idx + 1) + '.png');
                     });
                 }
             """)
@@ -391,13 +434,16 @@ def test_e2e_composer_multimodal_quota_guard_and_armbian_ai():
             send_btn.click()
             print("[E2E QUOTA & AI] Submitted prompt. Waiting for AI response...")
 
-            # Wait for assistant response in chat messages container
             messages_container = page.locator("#composer-chat-messages")
-            messages_container.locator(".bg-\\[\\#202024\\]").last.wait_for(state="visible", timeout=35000)
-            time.sleep(1.0)
+            load_exam = page.get_by_role("button", name="Nạp toàn bộ 22 câu vào trình soạn thảo")
+            load_exam.wait_for(state="visible", timeout=35000)
+            page.on("dialog", lambda dialog: dialog.accept())
+            load_exam.click()
+            assert page.locator("#composer-editor-input").input_value() == latex
 
             # Verify chat content
             chat_text = messages_container.inner_text()
+            assert "Đã đọc 4 ảnh và ghép 22 câu" in chat_text
             print(f"[E2E QUOTA & AI] Chat text received (snippet): {chat_text[-300:]}")
 
             # ASSERTION 1: Zero QuotaExceededError or Storage quota error
@@ -427,9 +473,23 @@ def test_e2e_composer_multimodal_quota_guard_and_armbian_ai():
             assert "Lỗi kết nối:" not in chat_text, f"Unexpected connection error: {chat_text}"
 
             # Capture evidence screenshot
-            ss_path = evidence_dir / "06_composer_multimodal_armbian_ai_and_quota_guard.png"
+            ss_path = evidence_dir / "06_composer_multimodal_full_exam_and_quota_guard.png"
             page.screenshot(path=str(ss_path))
             print(f" -> Screenshot captured: {ss_path}")
+
+            retry_prompt = "soạn đề thi từ ảnh này"
+            page.evaluate("""() => {
+              const canvas = document.createElement('canvas');
+              canvas.width = 64;
+              canvas.height = 32;
+              app.composer.addAttachedImage(canvas.toDataURL(), 'trang-can-gui-lai.png');
+            }""")
+            chat_input.fill(retry_prompt)
+            send_btn.click()
+            messages_container.get_by_text("Ảnh vẫn còn trong khay đính kèm", exact=False).wait_for()
+            assert tray.locator(".composer-image-chip").count() == 1
+            assert chat_input.input_value() == retry_prompt
+            assert send_btn.is_enabled()
 
             # ASSERTION 4: Zero console errors
             critical_errors = [e for e in console_errors if "favicon" not in e.lower()]
@@ -446,6 +506,5 @@ def test_e2e_composer_multimodal_quota_guard_and_armbian_ai():
 
 
 if __name__ == "__main__":
-    test_e2e_composer_blind_audit()
-    test_e2e_composer_multimodal_quota_guard_and_armbian_ai()
+    raise SystemExit(pytest.main([__file__, "-o", "addopts="]))
 

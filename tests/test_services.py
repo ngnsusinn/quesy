@@ -285,6 +285,8 @@ def test_rule02_option_anchor_lock_to_d():
         # Position D must be the fixed option
         assert shuffled[3].content == "Cả A và B đều đúng", f"Fixed option was not at D in seed {seed}"
         assert mapping["D"] == "D"
+        assert mapping["A"] == "A"
+        assert mapping["B"] == "B"
 
     # Test case 2: Option with position-dependent text placed at index 0 initially
     opts2 = [

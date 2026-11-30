@@ -1,8 +1,8 @@
-from fastapi.testclient import TestClient
+from factories import authenticated_client
 from backend.main import app
 
 def test_export_digitized_pdf_full_endpoint():
-    client = TestClient(app)
+    client = authenticated_client(app)
     payload = {
         "title": "Đề Khảo Sát Toán 12",
         "questions": [
@@ -33,7 +33,7 @@ def test_export_digitized_pdf_full_endpoint():
 
 
 def test_export_digitized_pdf_endpoint():
-    client = TestClient(app)
+    client = authenticated_client(app)
     payload = {
         "title": "Đề Khảo Sát Toán 12 PDF",
         "questions": [

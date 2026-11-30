@@ -14,6 +14,7 @@ from backend.schemas import (
     VariantOutput,
     ItemFormat,
 )
+from backend.services.shuffling_engine import shuffle_options_with_anchor_rule
 
 # Anchor phrases that denote position-dependent choices
 ANCHOR_PHRASES = [
@@ -27,9 +28,6 @@ ANCHOR_PHRASES = [
     r"none\s+of\s+the\s+above",
 ]
 ANCHOR_PATTERN = re.compile("|".join(ANCHOR_PHRASES), re.IGNORECASE)
-
-POSITION_LABELS = ["A", "B", "C", "D", "E", "F"]
-
 
 def is_fixed_option(opt: Option) -> bool:
     """Check if an option is flagged fixed or contains position-dependent keywords."""
@@ -53,39 +51,9 @@ def shuffle_question_options(
     if not options:
         return []
 
-    rng = random.Random(seed)
-
-    # Separate fixed options from non-fixed options
-    fixed_options: List[Option] = []
-    movable_options: List[Option] = []
-
-    for opt in options:
-        if is_fixed_option(opt):
-            fixed_options.append(opt)
-        else:
-            movable_options.append(opt)
-
-    # Shuffle the movable options
-    shuffled_movable = list(movable_options)
-    rng.shuffle(shuffled_movable)
-
-    # Combine: movable first, fixed at the end (e.g. index 3 -> 'D')
-    combined = shuffled_movable + fixed_options
-
-    # Re-assign labels (A, B, C, D...)
-    result = []
-    for idx, opt in enumerate(combined):
-        label = POSITION_LABELS[idx] if idx < len(POSITION_LABELS) else chr(65 + idx)
-        result.append(
-            Option(
-                label=label,
-                content=opt.content,
-                is_correct=opt.is_correct,
-                is_fixed=is_fixed_option(opt),
-            )
-        )
-
-    return result
+    prepared = [opt.model_copy(update={"is_fixed": is_fixed_option(opt)}) for opt in options]
+    ordered, mapping, _ = shuffle_options_with_anchor_rule(prepared, random.Random(seed))
+    return [opt.model_copy(update={"label": mapping[opt.label]}) for opt in ordered]
 
 
 def shuffle_exam_questions(

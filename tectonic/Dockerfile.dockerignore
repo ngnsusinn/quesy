@@ -1,0 +1,8 @@
+**
+!tectonic/
+!tectonic/Dockerfile
+!tectonic/server.py
+!tectonic/smoke.tex
+!backend/
+!backend/templates/
+!backend/templates/ex_test.sty

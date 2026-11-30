@@ -32,6 +32,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from backend.main import app
+from factories import create_browser_account
 
 
 def find_free_port():
@@ -47,7 +48,7 @@ class ServerThread(threading.Thread):
         super().__init__(daemon=True)
         self.host = host
         self.port = port
-        config = uvicorn.Config(app, host=host, port=port, log_level="warning")
+        config = uvicorn.Config(app, host=host, port=port, log_level="warning", timeout_graceful_shutdown=5)
         self.server = uvicorn.Server(config)
 
     def run(self):
@@ -55,6 +56,7 @@ class ServerThread(threading.Thread):
 
     def stop(self):
         self.server.should_exit = True
+        self.join(timeout=20)
 
 
 def run_e2e_test():
@@ -93,6 +95,7 @@ def run_e2e_test():
                 pytest.skip(f"Could not launch browser for E2E test: {e}")
             context = browser.new_context(viewport={"width": 1400, "height": 900})
             page = context.new_page()
+            create_browser_account(page, f"http://{host}:{port}")
 
             page.on("console", lambda msg: console_errors.append(f"[{msg.type}] {msg.text}") if msg.type in ["error"] else None)
             page.on("pageerror", lambda exc: console_errors.append(f"[pageerror] {exc}"))

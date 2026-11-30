@@ -1,0 +1,28 @@
+services:
+  tectonic:
+    build:
+      context: ..
+      dockerfile: tectonic/Dockerfile
+    init: true
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${TECTONIC_PORT:-8090}:8090"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 1g
+    pids_limit: 64
+    tmpfs:
+      - /tmp:size=256m,mode=1777
+    volumes:
+      - tectonic-cache:/var/cache/tectonic
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8090/health', timeout=2).close()"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+
+volumes:
+  tectonic-cache:

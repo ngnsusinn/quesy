@@ -1,18 +1,21 @@
 import logging
-import uuid
-import shutil
 from typing import Optional
 from contextlib import asynccontextmanager
 from pathlib import Path
-from fastapi import FastAPI, UploadFile, File, Form, Depends, status
+from fastapi import BackgroundTasks, FastAPI, UploadFile, File, Form, Depends, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from backend.database import engine, Base, SessionLocal, get_db
-from backend.models import AIDigitizeJob
+from backend.database import init_db, SessionLocal, get_db
+from backend.models import User
 from backend.seed_data import seed_database
-from backend.routers import taxonomy, questions, digitize, matrix, exams, composer, auth
+from backend.routers import taxonomy, questions, digitize, matrix, exams, composer, auth, grading, admin
+from backend.services.auth_service import get_current_active_user
+from backend.services.admin_settings import load_service_profiles, reset_service_profiles, set_service_profiles
 
 # Configure logging
 logging.basicConfig(
@@ -31,27 +34,13 @@ FRONTEND_STATIC_DIR = BASE_DIR / "frontend" / "static"
 STORAGE_DIR.mkdir(parents=True, exist_ok=True)
 FRONTEND_STATIC_DIR.mkdir(parents=True, exist_ok=True)
 
-# Ensure database tables and initial seed data exist
-Base.metadata.create_all(bind=engine)
-_init_db = SessionLocal()
-try:
-    seed_database(_init_db, force_reset=False)
-finally:
-    _init_db.close()
-
-
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Application lifespan: initialize database tables and seed initial data."""
     logger.info("Initializing Quesy database tables...")
-    Base.metadata.create_all(bind=engine)
-
-    # Seed data if empty
-    db = SessionLocal()
-    try:
-        seed_database(db, force_reset=False)
-    finally:
-        db.close()
+    init_db()
+    with SessionLocal() as db:
+        seed_database(db)
 
     yield
     logger.info("Quesy API shutting down...")
@@ -73,65 +62,76 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Static File Mounts
-app.mount("/storage", StaticFiles(directory=str(STORAGE_DIR)), name="storage")
+# Public UI assets
 if FRONTEND_STATIC_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(FRONTEND_STATIC_DIR)), name="static")
 
-# Register Routers
-app.include_router(taxonomy.router)
-app.include_router(questions.router)
-app.include_router(composer.router)
-app.include_router(digitize.router)
-app.include_router(matrix.router)
-app.include_router(matrix.router_singular)
-app.include_router(exams.router)
+async def use_service_profiles(db: Session = Depends(get_db)):
+    # Keep the selection stable for this request and the work it schedules.
+    profiles = await run_in_threadpool(load_service_profiles, db)
+    token = set_service_profiles(profiles)
+    try:
+        yield
+    finally:
+        reset_service_profiles(token)
+
+
+session_required = [Depends(get_current_active_user)]
+service_required = [*session_required, Depends(use_service_profiles)]
+for router in (taxonomy.router, questions.router, matrix.router, matrix.router_singular, grading.router):
+    app.include_router(router, dependencies=session_required)
+for router in (composer.router, digitize.router, exams.router):
+    app.include_router(router, dependencies=service_required)
 app.include_router(auth.router)
+app.include_router(admin.router)
 
 
-@app.post("/api/v1/upload", status_code=status.HTTP_201_CREATED, tags=["Digitize"])
+@app.middleware("http")
+async def prevent_private_caching(request: Request, call_next):
+    response = await call_next(request)
+    if request.url.path.startswith(("/api/v1/", "/storage/assets/")):
+        response.headers["Cache-Control"] = "private, no-store"
+    return response
+
+
+@app.api_route("/storage/assets/{asset_path:path}", methods=["GET", "HEAD"],
+               dependencies=session_required, name="storage_assets", include_in_schema=False)
+def get_storage_asset(asset_path: str):
+    root = (STORAGE_DIR / "assets").resolve()
+    try:
+        target = (root / asset_path).resolve()
+    except (OSError, ValueError):
+        raise HTTPException(status_code=404, detail="Asset not found")
+    if not target.is_relative_to(root) or not target.is_file():
+        raise HTTPException(status_code=404, detail="Asset not found")
+    return FileResponse(target)
+
+
+@app.post("/api/v1/upload", status_code=status.HTTP_201_CREATED, tags=["Digitize"],
+          dependencies=service_required)
 async def direct_upload_endpoint(
+    background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
     subject_id: Optional[str] = Form(None),
     grade_id: Optional[str] = Form(None),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_active_user)
 ):
-    job_id = str(uuid.uuid4())
-    filename = file.filename or "uploaded_exam.docx"
-    ext = Path(filename).suffix.lower().replace(".", "")
-
-    target_dir = STORAGE_DIR / "uploads"
-    target_dir.mkdir(parents=True, exist_ok=True)
-    target_path = target_dir / f"{job_id}_{filename}"
-    with open(target_path, "wb") as f:
-        shutil.copyfileobj(file.file, f)
-
-    job = AIDigitizeJob(
-        id=job_id,
-        filename=filename,
-        file_path=str(target_path),
-        file_type=ext or "docx",
-        subject_id=subject_id,
-        grade_id=grade_id,
-        status="EXTRACTED",
-        confidence_score=0.96,
+    result = await digitize.upload_document(
+        background_tasks=background_tasks, file=file, files=None,
+        subject_id=subject_id, grade_id=grade_id, pipeline_mode="standard", sync=False, db=db, user=user,
     )
-    db.add(job)
-    db.commit()
-
-    return {
-        "job_id": job.id,
-        "filename": job.filename,
-        "status": "EXTRACTED",
-        "questions_count": 50,
-        "message": "File uploaded and parsed successfully",
-    }
+    return {**result, "questions_count": 0}
 
 
 @app.get("/health", tags=["Health"])
 @app.get("/api/v1/health", tags=["Health"])
-def health_check():
+def health_check(db: Session = Depends(get_db)):
     """Health check endpoint to verify API and database readiness."""
+    try:
+        db.execute(text("SELECT 1"))
+    except SQLAlchemyError:
+        raise HTTPException(503, "Cơ sở dữ liệu chưa sẵn sàng.")
     return {
         "status": "healthy",
         "service": "quesy-api",
@@ -172,8 +172,11 @@ def get_service_worker():
 @app.get("/digitize", tags=["Frontend"])
 @app.get("/digitize-test", tags=["Frontend"])
 @app.get("/bank", tags=["Frontend"])
+@app.get("/itembank", tags=["Frontend"])
 @app.get("/matrix", tags=["Frontend"])
 @app.get("/shuffler", tags=["Frontend"])
+@app.get("/grading", tags=["Frontend"])
+@app.get("/admin", tags=["Frontend"])
 def root():
     index_file = BASE_DIR / "frontend" / "index.html"
     if index_file.exists():

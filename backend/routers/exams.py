@@ -1,21 +1,28 @@
-import os
 import uuid
 import logging
+import shutil
 from pathlib import Path
-from typing import List, Optional, Any, Dict
+from tempfile import mkdtemp
+from typing import Annotated, List, Optional, Any, Dict
 from pydantic import BaseModel, Field, ConfigDict
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import FileResponse
+from starlette.background import BackgroundTask
 from sqlalchemy.orm import Session
 from backend.database import get_db
-from backend.models import MasterExam, MasterExamItem, ExamVariant, ExamVariantItem
-from backend.services.matrix_solver import solve_and_generate_master_exam
-from backend.services.shuffling_engine import generate_shuffled_variants, get_answer_key_matrix
+from backend.config import EXPORTS_DIR
+from backend.models import MasterExam, MasterExamItem, ExamVariant, ExamVariantItem, Question, User
+from backend.services.auth_service import require_role
+from backend.services.matrix_solver import InsufficientInventoryError, solve_and_generate_master_exam
+from backend.services.shuffling_engine import (
+    generate_shuffled_variants, get_answer_key_matrix, is_anchor_option, question_passage_id, question_passage_content,
+)
 from backend.services.docx_exporter import (
-    export_exam_package_zip, compute_item_analytics, export_single_variant_pdf
+    export_exam_package_zip, compute_item_analytics, export_single_variant_pdf, published_options
 )
 
 router = APIRouter(prefix="/api/v1/exams", tags=["Exams"])
+Teacher = Annotated[User, Depends(require_role("TEACHER"))]
 logger = logging.getLogger("quesy.exams_router")
 
 
@@ -51,6 +58,8 @@ class MasterExamItemOut(BaseModel):
     order_index: int
     points: float
     stem: Optional[str] = None
+    passage_id: Optional[str] = None
+    passage_content: Optional[str] = None
     item_format: Optional[str] = None
     cognitive_level: Optional[str] = None
     code: Optional[str] = None
@@ -70,12 +79,13 @@ class SwapQuestionRequest(BaseModel):
 
 class MasterExamOut(BaseModel):
     id: str
-    matrix_id: str
+    matrix_id: Optional[str]
     title: str
     subject_id: str
     grade_id: str
     total_questions: int
     total_points: float
+    duration_minutes: int = 90
     status: str
     items: List[MasterExamItemOut] = []
 
@@ -88,12 +98,13 @@ class MasterExamOut(BaseModel):
 
 @router.get("", response_model=List[MasterExamOut])
 def list_master_exams(
+    teacher: Teacher,
     subject_id: Optional[str] = None,
     grade_id: Optional[str] = None,
     db: Session = Depends(get_db)
 ):
     """List master exams."""
-    query = db.query(MasterExam)
+    query = db.query(MasterExam).filter(MasterExam.owner_id == teacher.id)
     if subject_id:
         query = query.filter(MasterExam.subject_id == subject_id)
     if grade_id:
@@ -101,16 +112,25 @@ def list_master_exams(
     return query.order_by(MasterExam.created_at.desc()).all()
 
 
-def _enrich_master_item(it: MasterExamItem) -> MasterExamItemOut:
+def _owned_exam(db: Session, master_id: str, owner_id: str) -> MasterExam:
+    master = db.query(MasterExam).filter_by(id=master_id, owner_id=owner_id).first()
+    if not master:
+        raise HTTPException(status_code=404, detail="Không tìm thấy đề gốc.")
+    return master
+
+
+def _enrich_master_item(it) -> MasterExamItemOut:
     q = it.question
+    variant = isinstance(it, ExamVariantItem)
+    options = (published_options(it) if variant else [(o.label, o) for o in q.options]) if q else []
     opts = [
         {
-            "label": o.label,
+            "label": label,
             "content": o.content,
             "is_correct": o.is_correct,
-            "is_fixed": getattr(o, "is_fixed", False)
+            "is_fixed": is_anchor_option(o),
         }
-        for o in (q.options if q else [])
+        for label, o in options
     ]
     subs = [
         {
@@ -120,17 +140,15 @@ def _enrich_master_item(it: MasterExamItem) -> MasterExamItemOut:
         }
         for s in (q.sub_statements if q else [])
     ]
-    has_anchor = any(
-        o.get("is_fixed") or any(kw in o.get("content", "").lower() for kw in ["cả a và b", "tất cả", "không có"])
-        for o in opts
-    )
     return MasterExamItemOut(
         id=it.id,
         question_id=it.question_id,
         section=it.section,
-        order_index=it.order_index,
-        points=it.points,
+        order_index=it.question_number,
+        points=0 if variant else it.points,
         stem=q.stem if q else None,
+        passage_id=question_passage_id(q),
+        passage_content=question_passage_content(q),
         item_format=q.item_format if q else None,
         cognitive_level=q.cognitive_level if q else None,
         code=getattr(q, "code", None) or (q.learning_outcome.code if q and q.learning_outcome else None),
@@ -138,13 +156,15 @@ def _enrich_master_item(it: MasterExamItem) -> MasterExamItemOut:
         learning_outcome_code=q.learning_outcome.code if (q and q.learning_outcome) else None,
         options=opts,
         sub_statements=subs,
-        has_anchor=has_anchor,
-        short_answer_value=getattr(q, "short_answer_value", None)
+        has_anchor=any(o["is_fixed"] for o in opts),
+        short_answer_value=(it.answer_key if variant and q and q.item_format == "SHORT_ANSWER" else
+                            (q.short_answer_key or next((s.correct_answer for s in q.sub_statements), None))
+                            if q and q.item_format == "SHORT_ANSWER" else None),
     )
 
 
 @router.post("/generate", response_model=MasterExamOut, status_code=status.HTTP_201_CREATED)
-def generate_master_exam(payload: GenerateExamRequest, db: Session = Depends(get_db)):
+def generate_master_exam(payload: GenerateExamRequest, teacher: Teacher, db: Session = Depends(get_db)):
     """POST /api/v1/exams/generate
     Solves matrix constraints and generates MasterExam with items.
     """
@@ -152,6 +172,7 @@ def generate_master_exam(payload: GenerateExamRequest, db: Session = Depends(get
         master_exam = solve_and_generate_master_exam(
             matrix_id=payload.matrix_id,
             db=db,
+            owner_id=teacher.id,
             title=payload.title,
             excluded_question_ids=payload.excluded_question_ids,
             allow_partial=bool(payload.allow_partial)
@@ -167,20 +188,22 @@ def generate_master_exam(payload: GenerateExamRequest, db: Session = Depends(get
             grade_id=master_exam.grade_id,
             total_questions=master_exam.total_questions,
             total_points=master_exam.total_points,
+            duration_minutes=master_exam.duration_minutes,
             status=master_exam.status,
             items=items_out
         )
-    except Exception as e:
+    except InsufficientInventoryError as e:
+        detail = e.report.get("warnings") or [str(e)]
+        raise HTTPException(status_code=400, detail=" ".join(detail[:3]))
+    except ValueError as e:
         if "not found" in str(e).lower():
             raise HTTPException(status_code=404, detail=str(e))
         raise HTTPException(status_code=400, detail=str(e))
 
 
 @router.get("/{master_id}", response_model=MasterExamOut)
-def get_master_exam(master_id: str, db: Session = Depends(get_db)):
-    master = db.query(MasterExam).filter(MasterExam.id == master_id).first()
-    if not master:
-        raise HTTPException(status_code=404, detail="MasterExam not found")
+def get_master_exam(master_id: str, teacher: Teacher, db: Session = Depends(get_db)):
+    master = _owned_exam(db, master_id, teacher.id)
 
     items_out = [_enrich_master_item(it) for it in master.items]
 
@@ -192,6 +215,7 @@ def get_master_exam(master_id: str, db: Session = Depends(get_db)):
         grade_id=master.grade_id,
         total_questions=master.total_questions,
         total_points=master.total_points,
+        duration_minutes=master.duration_minutes,
         status=master.status,
         items=items_out
     )
@@ -201,35 +225,12 @@ def get_master_exam(master_id: str, db: Session = Depends(get_db)):
 def get_replacement_candidates(
     master_id: str,
     item_id: str,
+    teacher: Teacher,
     db: Session = Depends(get_db)
 ):
     """Finds equivalent questions in Question Bank for in-place item swap."""
-    master_item = db.query(MasterExamItem).filter(MasterExamItem.id == item_id).first()
-    if not master_item:
-        raise HTTPException(status_code=404, detail="MasterExamItem not found")
-
-    q = master_item.question
-    master = db.query(MasterExam).filter(MasterExam.id == master_id).first()
-    excluded_q_ids = {it.question_id for it in master.items} if master else {master_item.question_id}
-
-    from backend.models import Question
-    candidates = []
-    if q:
-        candidates = db.query(Question).filter(
-            Question.status == "APPROVED",
-            Question.learning_outcome_id == q.learning_outcome_id,
-            Question.cognitive_level == q.cognitive_level,
-            Question.item_format == q.item_format,
-            Question.is_defective.is_(False),
-            ~Question.id.in_(list(excluded_q_ids))
-        ).all()
-
-    if not candidates and q:
-        candidates = db.query(Question).filter(
-            Question.status == "APPROVED",
-            Question.item_format == q.item_format,
-            ~Question.id.in_(list(excluded_q_ids))
-        ).limit(10).all()
+    master_item = _get_master_item(db, master_id, item_id, teacher.id)
+    candidates = _replacement_questions(db, master_item).limit(15).all()
 
     return [
         {
@@ -237,12 +238,46 @@ def get_replacement_candidates(
             "code": getattr(c, "code", None) or (c.learning_outcome.code if c and c.learning_outcome else None),
             "stem": c.stem,
             "cognitive_level": c.cognitive_level,
+            "learning_outcome_id": c.learning_outcome_id,
             "item_format": c.item_format,
             "options": [{"label": o.label, "content": o.content, "is_correct": o.is_correct} for o in c.options],
             "sub_statements": [{"label": s.label, "content": s.content, "is_true": s.is_true} for s in c.sub_statements],
+            "short_answer_key": c.short_answer_key,
         }
         for c in candidates
     ]
+
+
+def _get_master_item(db: Session, master_id: str, item_id: str, owner_id: str) -> MasterExamItem:
+    item = db.query(MasterExamItem).join(MasterExam).filter(
+        MasterExamItem.id == item_id, MasterExamItem.master_exam_id == master_id, MasterExam.owner_id == owner_id
+    ).first()
+    if not item:
+        raise HTTPException(status_code=404, detail="Không tìm thấy câu hỏi trong đề gốc này.")
+    return item
+
+
+def _replacement_questions(db: Session, item: MasterExamItem):
+    q = item.question
+    used_ids = db.query(MasterExamItem.question_id).filter_by(master_exam_id=item.master_exam_id)
+    query = db.query(Question).filter(
+        Question.status == "APPROVED",
+        Question.learning_outcome_id == q.learning_outcome_id,
+        Question.cognitive_level == q.cognitive_level,
+        Question.item_format == q.item_format,
+        Question.passage_id == q.passage_id,
+        Question.parent_id == q.parent_id,
+        Question.is_defective.is_(False),
+        ~Question.id.in_(used_ids),
+    )
+    matrix = item.master_exam.matrix
+    if q.problem_archetype_id and matrix and any(
+        cell.problem_archetype_id == q.problem_archetype_id
+        and cell.cognitive_level == q.cognitive_level and cell.item_format == q.item_format
+        for cell in matrix.items
+    ):
+        query = query.filter(Question.problem_archetype_id == q.problem_archetype_id)
+    return query
 
 
 @router.post("/{master_id}/items/{item_id}/swap", response_model=MasterExamItemOut)
@@ -250,17 +285,14 @@ def swap_master_question(
     master_id: str,
     item_id: str,
     payload: SwapQuestionRequest,
+    teacher: Teacher,
     db: Session = Depends(get_db)
 ):
     """Swaps question in MasterExamItem and clears existing variants."""
-    master_item = db.query(MasterExamItem).filter(MasterExamItem.id == item_id).first()
-    if not master_item:
-        raise HTTPException(status_code=404, detail="MasterExamItem not found")
-
-    from backend.models import Question, ExamVariant
-    new_q = db.query(Question).filter(Question.id == payload.new_question_id).first()
+    master_item = _get_master_item(db, master_id, item_id, teacher.id)
+    new_q = _replacement_questions(db, master_item).filter(Question.id == payload.new_question_id).first()
     if not new_q:
-        raise HTTPException(status_code=404, detail="New question not found")
+        raise HTTPException(status_code=400, detail="Câu thay thế phải tương đương và chưa được dùng trong đề.")
 
     master_item.question_id = new_q.id
     db.query(ExamVariant).filter(ExamVariant.master_exam_id == master_id).delete()
@@ -337,18 +369,14 @@ def direct_shuffle_exam(payload: DirectExamShuffleRequest):
 @router.post("/{master_id}/shuffle")
 def shuffle_exam(
     master_id: str,
+    teacher: Teacher,
     payload: Optional[ShuffleExamRequest] = None,
     db: Session = Depends(get_db)
 ):
     """POST /api/v1/exams/:master_id/shuffle
     Generates N safe variants with Answer Key Matrix.
     """
-    master = db.query(MasterExam).filter(MasterExam.id == master_id).first()
-    if not master:
-        master = db.query(MasterExam).first()
-    if not master:
-        raise HTTPException(status_code=404, detail="Không tìm thấy đề thi trong hệ thống.")
-    master_id = master.id
+    master_id = _owned_exam(db, master_id, teacher.id).id
 
     variant_codes = payload.variant_codes if payload and payload.variant_codes else ["101", "102", "103", "104"]
     try:
@@ -370,14 +398,9 @@ def shuffle_exam(
 
 
 @router.get("/{master_id}/key-matrix")
-def get_key_matrix(master_id: str, db: Session = Depends(get_db)):
+def get_key_matrix(master_id: str, teacher: Teacher, db: Session = Depends(get_db)):
     """Retrieves Answer Key Matrix for a master exam and its shuffled variants."""
-    master = db.query(MasterExam).filter(MasterExam.id == master_id).first()
-    if not master:
-        master = db.query(MasterExam).first()
-    if not master:
-        raise HTTPException(status_code=404, detail="Không tìm thấy đề thi trong hệ thống.")
-    master_id = master.id
+    master_id = _owned_exam(db, master_id, teacher.id).id
 
     try:
         return get_answer_key_matrix(master_id, db)
@@ -385,29 +408,40 @@ def get_key_matrix(master_id: str, db: Session = Depends(get_db)):
         raise HTTPException(status_code=404, detail=str(e))
 
 
+@router.get("/{master_id}/variants")
+def list_exam_variants(master_id: str, teacher: Teacher, db: Session = Depends(get_db)):
+    master = _owned_exam(db, master_id, teacher.id)
+    key_matrix = get_answer_key_matrix(master.id, db)
+    return {
+        "variants": {
+            variant.variant_code: [_enrich_master_item(item) for item in variant.items]
+            for variant in master.variants
+        },
+        "variant_codes": key_matrix["variant_codes"],
+        "answer_key_matrix": key_matrix["key_matrix"],
+    }
+
+
 @router.get("/{master_id}/export-zip")
 def export_zip(
     master_id: str,
+    teacher: Teacher,
     format: Optional[str] = Query("pdf", description="Export format: 'pdf'"),
     db: Session = Depends(get_db)
 ):
     """GET /api/v1/exams/:master_id/export-zip
     Downloads ZIP package containing PDF variants, detailed solutions, answer sheets, and CSV key matrix.
     """
+    temp_dir = None
     try:
-        m = db.query(MasterExam).filter(MasterExam.id == master_id).first()
-        if not m:
-            m = db.query(MasterExam).first()
-        if not m:
-            raise HTTPException(status_code=404, detail="Không tìm thấy đề thi trong hệ thống.")
-        master_id = m.id
-
-        variants = db.query(ExamVariant).filter(ExamVariant.master_exam_id == master_id).all()
-        if not variants:
+        master = _owned_exam(db, master_id, teacher.id)
+        master_id = master.id
+        if not master.variants:
             from backend.services.shuffling_engine import generate_shuffled_variants
             generate_shuffled_variants(master_id, db, ["101", "102", "103", "104"])
 
-        zip_path_str = export_exam_package_zip(master_id, db, include_pdf=True, export_format="pdf")
+        temp_dir = Path(mkdtemp(prefix="quesy-download-", dir=EXPORTS_DIR))
+        zip_path_str = export_exam_package_zip(master_id, db, output_dir=temp_dir)
         zip_path = Path(zip_path_str)
         if not zip_path.exists():
             raise HTTPException(status_code=500, detail="Failed to locate generated ZIP package")
@@ -415,36 +449,39 @@ def export_zip(
         return FileResponse(
             path=str(zip_path),
             filename=zip_path.name,
-            media_type="application/zip"
+            media_type="application/zip",
+            background=BackgroundTask(shutil.rmtree, temp_dir, ignore_errors=True),
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    except HTTPException:
+        raise
     except Exception as e:
         logger.exception(f"Export ZIP failed: {e}")
         raise HTTPException(status_code=500, detail=f"Export failed: {str(e)}")
+    finally:
+        if temp_dir and not any(temp_dir.glob("*.zip")):
+            shutil.rmtree(temp_dir, ignore_errors=True)
 
 
 @router.get("/{master_id}/export-pdf")
 def export_variant_pdf(
     master_id: str,
+    teacher: Teacher,
     variant_code: str = Query("101", description="Variant code e.g. 101, 102"),
     db: Session = Depends(get_db)
 ):
     """GET /api/v1/exams/:master_id/export-pdf
     Directly exports and downloads a single variant as a standalone PDF file.
     """
-    m = db.query(MasterExam).filter(MasterExam.id == master_id).first()
-    if not m:
-        m = db.query(MasterExam).first()
-    if not m:
-        raise HTTPException(status_code=404, detail="Không tìm thấy đề thi trong hệ thống.")
+    m = _owned_exam(db, master_id, teacher.id)
     master_id = m.id
 
     variant = db.query(ExamVariant).filter(
         ExamVariant.master_exam_id == master_id,
         ExamVariant.variant_code == variant_code
     ).first()
-    if not variant:
+    if not variant and not m.variants and variant_code in {"101", "102", "103", "104"}:
         from backend.services.shuffling_engine import generate_shuffled_variants
         generate_shuffled_variants(master_id, db, ["101", "102", "103", "104"])
         variant = db.query(ExamVariant).filter(
@@ -455,19 +492,21 @@ def export_variant_pdf(
     if not variant:
         raise HTTPException(status_code=404, detail=f"Mã đề {variant_code} không tồn tại trong đề thi này.")
 
-    from backend.config import EXPORTS_DIR
-    temp_dir = EXPORTS_DIR / f"temp_{master_id}"
-    temp_dir.mkdir(parents=True, exist_ok=True)
+    temp_dir = Path(mkdtemp(prefix="quesy-download-", dir=EXPORTS_DIR))
     pdf_path = temp_dir / f"De_Thi_Ma_{variant_code}.pdf"
 
-    export_single_variant_pdf(variant, pdf_path)
-    if not pdf_path.exists():
-        raise HTTPException(status_code=500, detail="Không thể tạo file PDF.")
+    try:
+        export_single_variant_pdf(variant, pdf_path)
+    except Exception as e:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        logger.exception("Export PDF failed")
+        raise HTTPException(status_code=500, detail=f"Không thể tạo PDF cho mã đề {variant_code}.") from e
 
     return FileResponse(
         path=str(pdf_path),
         filename=pdf_path.name,
-        media_type="application/pdf"
+        media_type="application/pdf",
+        background=BackgroundTask(shutil.rmtree, temp_dir, ignore_errors=True),
     )
 
 
@@ -475,12 +514,14 @@ def export_variant_pdf(
 def analyze_exam_results(
     master_id: str,
     payload: AnalyticsRequest,
+    teacher: Teacher,
     db: Session = Depends(get_db)
 ):
     """POST /api/v1/exams/:master_id/analytics
     Calculates p-value (difficulty) and D-index (discrimination) from student score results.
     Flags defective questions if D < 0.20.
     """
+    master_id = _owned_exam(db, master_id, teacher.id).id
     student_scores = [s.dict() for s in payload.student_scores]
     try:
         report = compute_item_analytics(

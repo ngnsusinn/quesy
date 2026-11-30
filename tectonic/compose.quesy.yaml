@@ -1,0 +1,10 @@
+include:
+  - ./tectonic/compose.yaml
+
+services:
+  quesy:
+    environment:
+      LATEX_API_URL: ${TECTONIC_DOCKER_API_URL:-http://tectonic:8090/compile}
+    depends_on:
+      tectonic:
+        condition: service_healthy

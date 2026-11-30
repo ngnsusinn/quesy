@@ -16,7 +16,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw
 import pytest
-from fastapi.testclient import TestClient
+from factories import authenticated_client
 
 from backend.main import app
 from backend.services.image_enhancer import convert_document_to_images, enhance_page_image
@@ -161,7 +161,7 @@ def test_stitching_figures_fallback_on_invalid_tikz():
 
 def test_api_upload_test_endpoint_and_assets():
     """Verifies POST /api/v1/digitize/upload-test and GET /api/v1/digitize/assets/:filename."""
-    client = TestClient(app)
+    client = authenticated_client(app)
 
     # 1. Test upload-test endpoint
     dummy_img = Image.new("RGB", (200, 200), (255, 255, 255))

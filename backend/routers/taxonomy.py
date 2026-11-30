@@ -1,8 +1,12 @@
 from typing import List, Optional, Any, Dict
 from pydantic import BaseModel, Field, ConfigDict
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from backend.database import get_db
+from backend.services.admin_audit import record_admin_event
+from backend.services.auth_service import require_admin
+from backend.models import User
 from backend.models import (
     Grade, Subject, ContentStrand, Topic, Lesson, LearningOutcome, ProblemArchetype
 )
@@ -15,7 +19,11 @@ router = APIRouter(prefix="/api/v1/taxonomy", tags=["Taxonomy"])
 # Strictly NO textbook edition field
 # ==========================================
 
-class GradeCreate(BaseModel):
+class TaxonomyWrite(BaseModel):
+    reason: str = Field(default="Thêm mục danh mục", min_length=3, max_length=250)
+
+
+class GradeCreate(TaxonomyWrite):
     code: str
     name: str
     order_index: int = 0
@@ -30,7 +38,7 @@ class GradeOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
-class SubjectCreate(BaseModel):
+class SubjectCreate(TaxonomyWrite):
     code: str
     name: str
     description: Optional[str] = None
@@ -47,7 +55,7 @@ class SubjectOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
-class StrandCreate(BaseModel):
+class StrandCreate(TaxonomyWrite):
     subject_id: str
     grade_id: str
     code: str
@@ -66,7 +74,7 @@ class StrandOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
-class TopicCreate(BaseModel):
+class TopicCreate(TaxonomyWrite):
     strand_id: str
     code: str
     name: str
@@ -83,7 +91,7 @@ class TopicOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
-class LessonCreate(BaseModel):
+class LessonCreate(TaxonomyWrite):
     topic_id: str
     code: str
     name: str
@@ -100,7 +108,7 @@ class LessonOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
-class LearningOutcomeCreate(BaseModel):
+class LearningOutcomeCreate(TaxonomyWrite):
     lesson_id: str
     code: str
     description: str
@@ -119,7 +127,7 @@ class LearningOutcomeOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
-class ProblemArchetypeCreate(BaseModel):
+class ProblemArchetypeCreate(TaxonomyWrite):
     learning_outcome_id: str
     code: str
     name: str
@@ -195,21 +203,32 @@ class TaxonomyTreeResponse(BaseModel):
 # ENDPOINTS
 # ==========================================
 
+def commit_entry(db, entry, actor, kind, reason):
+    db.add(entry)
+    try:
+        db.flush()
+        record_admin_event(db, actor.id, "taxonomy.create", entry.id,
+                           {"kind": kind, "code": entry.code, "reason": reason})
+        db.commit()
+    except IntegrityError as error:
+        db.rollback()
+        raise HTTPException(409, "Mã trùng hoặc danh mục cha không hợp lệ.") from error
+    db.refresh(entry)
+    return entry
+
+
 @router.get("/grades", response_model=List[GradeOut])
 def list_grades(db: Session = Depends(get_db)):
     return db.query(Grade).order_by(Grade.order_index).all()
 
 
 @router.post("/grades", response_model=GradeOut, status_code=status.HTTP_201_CREATED)
-def create_grade(payload: GradeCreate, db: Session = Depends(get_db)):
+def create_grade(payload: GradeCreate, db: Session = Depends(get_db), actor: User = Depends(require_admin)):
     existing = db.query(Grade).filter(Grade.code == payload.code).first()
     if existing:
         raise HTTPException(status_code=400, detail="Grade code already exists")
-    grade = Grade(**payload.dict())
-    db.add(grade)
-    db.commit()
-    db.refresh(grade)
-    return grade
+    grade = Grade(**payload.model_dump(exclude={"reason"}))
+    return commit_entry(db, grade, actor, "grades", payload.reason)
 
 
 @router.get("/subjects", response_model=List[SubjectOut])
@@ -218,15 +237,12 @@ def list_subjects(db: Session = Depends(get_db)):
 
 
 @router.post("/subjects", response_model=SubjectOut, status_code=status.HTTP_201_CREATED)
-def create_subject(payload: SubjectCreate, db: Session = Depends(get_db)):
+def create_subject(payload: SubjectCreate, db: Session = Depends(get_db), actor: User = Depends(require_admin)):
     existing = db.query(Subject).filter(Subject.code == payload.code).first()
     if existing:
         raise HTTPException(status_code=400, detail="Subject code already exists")
-    subj = Subject(**payload.dict())
-    db.add(subj)
-    db.commit()
-    db.refresh(subj)
-    return subj
+    subj = Subject(**payload.model_dump(exclude={"reason"}))
+    return commit_entry(db, subj, actor, "subjects", payload.reason)
 
 
 @router.get("/strands", response_model=List[StrandOut])
@@ -244,12 +260,9 @@ def list_strands(
 
 
 @router.post("/strands", response_model=StrandOut, status_code=status.HTTP_201_CREATED)
-def create_strand(payload: StrandCreate, db: Session = Depends(get_db)):
-    strand = ContentStrand(**payload.dict())
-    db.add(strand)
-    db.commit()
-    db.refresh(strand)
-    return strand
+def create_strand(payload: StrandCreate, db: Session = Depends(get_db), actor: User = Depends(require_admin)):
+    strand = ContentStrand(**payload.model_dump(exclude={"reason"}))
+    return commit_entry(db, strand, actor, "strands", payload.reason)
 
 
 @router.get("/topics", response_model=List[TopicOut])
@@ -264,12 +277,9 @@ def list_topics(
 
 
 @router.post("/topics", response_model=TopicOut, status_code=status.HTTP_201_CREATED)
-def create_topic(payload: TopicCreate, db: Session = Depends(get_db)):
-    topic = Topic(**payload.dict())
-    db.add(topic)
-    db.commit()
-    db.refresh(topic)
-    return topic
+def create_topic(payload: TopicCreate, db: Session = Depends(get_db), actor: User = Depends(require_admin)):
+    topic = Topic(**payload.model_dump(exclude={"reason"}))
+    return commit_entry(db, topic, actor, "topics", payload.reason)
 
 
 @router.get("/lessons", response_model=List[LessonOut])
@@ -284,12 +294,9 @@ def list_lessons(
 
 
 @router.post("/lessons", response_model=LessonOut, status_code=status.HTTP_201_CREATED)
-def create_lesson(payload: LessonCreate, db: Session = Depends(get_db)):
-    lesson = Lesson(**payload.dict())
-    db.add(lesson)
-    db.commit()
-    db.refresh(lesson)
-    return lesson
+def create_lesson(payload: LessonCreate, db: Session = Depends(get_db), actor: User = Depends(require_admin)):
+    lesson = Lesson(**payload.model_dump(exclude={"reason"}))
+    return commit_entry(db, lesson, actor, "lessons", payload.reason)
 
 
 @router.get("/learning-outcomes", response_model=List[LearningOutcomeOut])
@@ -307,15 +314,12 @@ def list_learning_outcomes(
 
 
 @router.post("/learning-outcomes", response_model=LearningOutcomeOut, status_code=status.HTTP_201_CREATED)
-def create_learning_outcome(payload: LearningOutcomeCreate, db: Session = Depends(get_db)):
+def create_learning_outcome(payload: LearningOutcomeCreate, db: Session = Depends(get_db), actor: User = Depends(require_admin)):
     existing = db.query(LearningOutcome).filter(LearningOutcome.code == payload.code).first()
     if existing:
         raise HTTPException(status_code=400, detail="Learning outcome code already exists")
-    lo = LearningOutcome(**payload.dict())
-    db.add(lo)
-    db.commit()
-    db.refresh(lo)
-    return lo
+    lo = LearningOutcome(**payload.model_dump(exclude={"reason"}))
+    return commit_entry(db, lo, actor, "learning-outcomes", payload.reason)
 
 
 @router.get("/problem-archetypes", response_model=List[ProblemArchetypeOut])
@@ -330,12 +334,9 @@ def list_problem_archetypes(
 
 
 @router.post("/problem-archetypes", response_model=ProblemArchetypeOut, status_code=status.HTTP_201_CREATED)
-def create_problem_archetype(payload: ProblemArchetypeCreate, db: Session = Depends(get_db)):
-    arch = ProblemArchetype(**payload.dict())
-    db.add(arch)
-    db.commit()
-    db.refresh(arch)
-    return arch
+def create_problem_archetype(payload: ProblemArchetypeCreate, db: Session = Depends(get_db), actor: User = Depends(require_admin)):
+    arch = ProblemArchetype(**payload.model_dump(exclude={"reason"}))
+    return commit_entry(db, arch, actor, "problem-archetypes", payload.reason)
 
 
 # ==========================================

@@ -5,7 +5,9 @@ and Question Bank extraction.
 
 from pathlib import Path
 from unittest.mock import MagicMock, patch
-from fastapi.testclient import TestClient
+
+import pytest
+from factories import authenticated_client
 from backend.main import app
 from backend.routers.composer import (
     ChatMessage,
@@ -19,7 +21,7 @@ from backend.routers.composer import (
     find_nth_question_in_latex,
 )
 
-client = TestClient(app)
+client = authenticated_client(app)
 
 
 def test_composer_templates():
@@ -2724,15 +2726,16 @@ def test_composer_export_endpoint_get():
     assert r"\usepackage[dethi]{ex_test}" in res.text
 
 
-def test_composer_chat_api_gemini_provider_empty_or_mocked_key():
-    """Verify API /api/v1/composer/chat works when AI_PROVIDER='gemini' and AI_API_KEY='' (or mocked)."""
+@pytest.mark.parametrize("api_key", ["", "configured-test-key"])
+def test_composer_chat_api_gemini_provider_requires_configured_key(api_key):
+    """Use the Gemini endpoint only when credentials are configured."""
     current_latex = r"""\documentclass[12pt]{article}
 \begin{document}
 \title{Đề Thi Gemini Test}
 \end{document}
 """
     mock_service = MagicMock()
-    mock_service.api_key = ""  # Empty api_key simulating CI state
+    mock_service.api_key = api_key
     mock_service.provider = "gemini"
     mock_service.model = "gemini-1.5-flash"
     mock_service.base_url = ""
@@ -2771,6 +2774,10 @@ def test_composer_chat_api_gemini_provider_empty_or_mocked_key():
             )
             assert res.status_code == 200
             data = res.json()
+            if not api_key:
+                mock_client.post.assert_not_called()
+                assert data["diff"] is None
+                return
             assert data["diff"] is not None
             assert data["diff"]["old_text"] == r"\title{Đề Thi Gemini Test}"
             assert data["diff"]["new_text"] == r"\title{Đề Thi Gemini Chính Thức 2026}"
@@ -3577,39 +3584,20 @@ def test_composer_pydantic_models_images_field():
 
 
 def test_composer_chat_api_multimodal_offline_fallback():
-    """TC-COMP-31: Verify POST /api/v1/composer/chat offline fallback when images are attached.
-    Ensures smart offline generator recognizes image presence and produces an ex_test question
-    with TikZ graph or variation table snippet.
-    """
-    sample_b64 = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+    """Image requests report provider unavailability instead of returning template questions."""
     payload = {
-        "message": "Trích xuất câu hỏi trắc nghiệm từ ảnh đồ thị đính kèm",
-        "current_latex": r"\begin{document}" + "\n" + r"\end{document}",
-        "images": [sample_b64]
+        "message": "Tạo đề từ ảnh",
+        "current_latex": r"\begin{ex}\badcommand\end{ex}",
+        "compile_error": r"Undefined control sequence \badcommand",
+        "images": ["data:image/png;base64,img"],
     }
-
-    # Force AI provider to None to test local / offline deterministic fallback
     with patch("backend.routers.composer.default_ai_provider_service", None):
-        res = client.post("/api/v1/composer/chat", json=payload)
-        assert res.status_code == 200
-        data = res.json()
-
-        assert "reply" in data
-        assert "phân tích hình ảnh đính kèm" in data["reply"].lower()
-        assert r"\begin{ex}[Phân tích từ ảnh đính kèm]" in data["reply"]
-        assert "tikzpicture" in data["reply"]
-        assert r"\choice" in data["reply"]
-        assert r"\begin{loigiai}" in data["reply"]
-
-        # Verify suggested_latex
-        assert data["suggested_latex"] is not None
-        assert r"\begin{ex}[Phân tích từ ảnh đính kèm]" in data["suggested_latex"]
-
-        # Verify diff suggestion
-        assert data["diff"] is not None
-        assert data["diff"]["action"] == "replace"
-        assert r"\begin{ex}[Phân tích từ ảnh đính kèm]" in data["diff"]["new_text"]
-        assert "ảnh đính kèm" in data["diff"]["description"].lower()
+        response = client.post("/api/v1/composer/chat", json=payload)
+    assert response.status_code == 200
+    data = response.json()
+    assert "Cần cấu hình" in data["reply"]
+    assert data["suggested_latex"] is None
+    assert data["diffs"] == []
 
 
 def test_composer_chat_api_multimodal_mocked_ai_single_image():
@@ -3893,7 +3881,8 @@ def test_composer_multimodal_frontend_app_js_methods_and_flow():
     assert "attachedImages: []" in content
 
     # 2. Core handler methods
-    assert "handleImageFileSelect(e)" in content
+    assert "handleImageFileSelect(" in content
+    assert "this.addImageFiles(event.target.files)" in content
     assert "addAttachedImage(dataUrl, name)" in content
     assert "removeAttachedImage(id)" in content
     assert "renderAttachedImages()" in content
@@ -4127,14 +4116,7 @@ def test_composer_system_prompt_centered_diagrams_invariant():
     prohibits default \\immini, recommends samples=50/60, enforces \\choiceTF[1]
     without label prefixes in content, and standardizes MoET 2025 2-column header.
     """
-    import inspect
-    from backend.routers.composer import composer_chat_endpoint
-
-    # 1. Inspect source of composer_chat_endpoint
-    source = inspect.getsource(composer_chat_endpoint)
-    assert "system_prompt" in source, "system_prompt must be defined in composer_chat_endpoint"
-
-    # 2. Intercept actual system_prompt payload delivered via httpx.Client.post
+    # Intercept the system prompt actually delivered to the provider.
     mock_service = MagicMock()
     mock_service.api_key = "mock-secret-key"
     mock_service.provider = "gemini"
@@ -4323,7 +4305,7 @@ def test_composer_templates_centered_diagrams_no_immini():
 
 def test_composer_paste_event_isolation_and_deduplication():
     """Verify that frontend/static/app.js has paste event isolation, stopPropagation,
-    target boundary checks, deduplication check, and 500ms debounce to prevent image doubling.
+    shared attachment handling, deduplication check, and 500ms debounce.
     """
     app_js_path = Path(__file__).resolve().parent.parent / "frontend" / "static" / "app.js"
     assert app_js_path.exists(), "frontend/static/app.js must exist"
@@ -4334,11 +4316,10 @@ def test_composer_paste_event_isolation_and_deduplication():
     assert "if (this._pasteListenersBound) return;" in code
     assert "this._pasteListenersBound = true;" in code
 
-    # 2. Check e.stopPropagation() on paste event
-    assert "e.stopPropagation();" in code
-
-    # 3. Check e.target boundary check on inputContainer
-    assert "e.target === chatInput || e.target === compactInput" in code
+    # The shared handler stops bubbling before queuing attachments.
+    paste_handler = code.split("const handlePaste = (event) => {", 1)[1].split("};", 1)[0]
+    assert paste_handler.index("event.stopPropagation();") < paste_handler.index("this.addImageFiles(images);")
+    assert "await this.imageAttachmentsTask;" in code
 
     # 4. Check deduplication check in addAttachedImage
     assert "this.attachedImages.some(img => img.dataUrl === dataUrl)" in code
@@ -4647,65 +4628,30 @@ def test_composer_template_thpt_2026_0101_structure():
 
 
 def test_composer_chat_multimodal_image_replace_question_7():
-    """Verify TC-COMPOSER-03: Chat with attached image and 'Thay thế Câu 7...'
-    returns targeted DiffSuggestion replacing Question 7 with centered TikZ cube.
-    """
+    """An explicit replacement still applies a diff to the targeted question."""
     from backend.services.composer_service import TEMPLATES
     from backend.routers.composer import find_nth_question_in_latex
 
-    cur_latex = TEMPLATES["thpt_2026_exam_0101"]["latex"]
-    old_q7 = find_nth_question_in_latex(cur_latex, 7)
-    assert old_q7 is not None
-    assert "Cho hình lập phương" in old_q7
-
-    fake_img = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
-    with patch("backend.routers.composer.default_ai_provider_service", None):
-        res = client.post(
-            "/api/v1/composer/chat",
-            json={
-                "message": "Thay thế Câu 7 bằng câu hỏi nhận dạng vectơ trong hình lập phương tương tự",
-                "current_latex": cur_latex,
-                "images": [fake_img],
-                "history": []
-            }
-        )
-    assert res.status_code == 200
-    data = res.json()
-    assert "reply" in data
-    assert data["diff"] is not None, "DiffSuggestion must not be None when user asks to replace Question 7"
-    assert data["diff"]["action"] == "replace"
-    assert data["diff"]["old_text"] == old_q7, "diff.old_text must exactly match Question 7 in current editor code"
-    assert "tikzpicture" in data["diff"]["new_text"]
-    assert "\\begin{center}" in data["diff"]["new_text"]
-    assert "\\choice" in data["diff"]["new_text"]
-    assert "câu 7" in data["diff"]["description"].lower()
-
-    # Simulate applying diff: Question 7 is replaced, others intact
-    applied = cur_latex.replace(data["diff"]["old_text"], data["diff"]["new_text"])
-    assert data["diff"]["new_text"] in applied
-    assert "Cho cấp số cộng" in applied
-    assert "Cho hàm số phân thức" in applied
-
-
-def test_composer_chat_multimodal_image_without_replace():
-    """Verify attaching an image without replace command returns image recognition response with centered TikZ."""
-    fake_img = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
-    with patch("backend.routers.composer.default_ai_provider_service", None):
-        res = client.post(
-            "/api/v1/composer/chat",
-            json={
-                "message": "Trích xuất câu hỏi từ hình ảnh đính kèm",
-                "current_latex": "",
-                "images": [fake_img],
-                "history": []
-            }
-        )
-    assert res.status_code == 200
-    data = res.json()
-    assert "reply" in data
-    assert data["suggested_latex"] is not None
-    assert "\\begin{center}" in data["suggested_latex"]
-    assert "\\begin{tikzpicture}" in data["suggested_latex"]
+    current = TEMPLATES["thpt_2026_exam_0101"]["latex"]
+    old_question = find_nth_question_in_latex(current, 7)
+    assert old_question and "Cho hình lập phương" in old_question
+    new_question = r"\begin{ex}Câu thay từ ảnh.\choice{A}{\True B}{C}{D}\end{ex}"
+    provider = MagicMock(api_key="test-key", provider="custom", model="test", base_url="http://mock/v1", timeout=60)
+    with patch("backend.routers.composer.default_ai_provider_service", provider), patch(
+        "backend.routers.composer.httpx.Client"
+    ) as http_client:
+        result = http_client.return_value.__enter__.return_value.post.return_value
+        result.status_code = 200
+        result.json.return_value = {"choices": [{"message": {"content": "```latex\n" + new_question + "\n```"}}]}
+        response = client.post("/api/v1/composer/chat", json={
+            "message": "Thay thế Câu 7 theo ảnh", "current_latex": current,
+            "images": ["data:image/png;base64,img"],
+        })
+    data = response.json()
+    assert response.status_code == 200
+    assert data["exam_question_count"] is None
+    assert data["diff"]["old_text"] == old_question
+    assert data["diff"]["new_text"] == new_question
 
 
 def test_composer_chat_replace_question_10_tkz_tab():
@@ -4946,6 +4892,291 @@ def test_composer_chat_api_armbian_8317_multimodal_vision_call():
             image_blocks = [item for item in user_msg["content"] if item.get("type") == "image_url"]
             assert len(image_blocks) == 4
             assert image_blocks[0]["image_url"]["url"] == "data:image/jpeg;base64,fakeimage1"
+
+
+@pytest.mark.parametrize("response_format", ["gemini", "openai"])
+def test_composer_loads_all_22_questions_from_an_image_exam(response_format):
+    sections = [
+        "\n".join([rf"\section*{{PHẦN {section}}}", *[
+            rf"\begin{{ex}}Đề mục {number}.\shortans{{{number}}}\end{{ex}}"
+            for number in numbers
+        ]])
+        for section, numbers in [("I", range(1, 13)), ("II", range(13, 17)), ("III", range(17, 23))]
+    ]
+    fence = "\x60" * 3
+    if response_format == "gemini":
+        reply = f"{fence}latex\n" + "\n\n".join(sections) + f"\n{fence}"
+        provider_payload = {
+            "candidates": [{
+                "finishReason": "STOP",
+                "content": {"parts": [
+                    {"text": "Private reasoning", "thought": True},
+                    {"text": "Đã nhận dạng đề.\n\n"}, {"text": reply},
+                ]},
+            }],
+        }
+    else:
+        reply = "\n\n".join(f"{fence}latex\n{section}\n{fence}" for section in sections)
+        provider_payload = {"choices": [{"message": {"content": reply}, "finish_reason": "stop"}]}
+
+    provider = MagicMock(api_key="test-key", provider="custom", model="test", base_url="http://mock/v1", timeout=60)
+    images = [f"data:image/png;base64,img{index}" for index in range(4)]
+    with patch("backend.routers.composer.default_ai_provider_service", provider), patch(
+        "backend.routers.composer.httpx.Client"
+    ) as http_client:
+        post = http_client.return_value.__enter__.return_value.post
+        post.return_value.status_code = 200
+        post.return_value.json.return_value = provider_payload
+        response = client.post("/api/v1/composer/chat", json={
+            "message": "soạn đề", "images": images,
+            "current_latex": "Unrelated document", "compile_error": "Stale compile error",
+            "history": [{"role": "user", "content": "Unrelated chat"}],
+        })
+    assert response.status_code == 200
+    assert http_client.call_args.kwargs["timeout"] == 60
+    data = response.json()
+    assert data["exam_question_count"] == 22
+    assert data["suggested_latex"] == "\n\n".join(sections)
+    assert data["diffs"] == []
+    assert "Private reasoning" not in data["reply"]
+    messages = post.call_args.kwargs["json"]["messages"]
+    assert len(messages) == 2
+    text, *parts = messages[-1]["content"]
+    assert [part["image_url"]["url"] for part in parts] == images
+    assert "Stale compile error" not in text["text"]
+    assert "Unrelated document" not in text["text"]
+
+
+@pytest.mark.parametrize("finish_reason", ["length", "MAX_TOKENS", "STOP"])
+def test_composer_does_not_offer_incomplete_image_exam(finish_reason):
+    from backend.routers.composer import image_exam_response
+
+    fence = "\x60" * 3
+    partial = r"\begin{ex}Câu đầu.\end{ex}" + "\n" + r"\begin{ex}Câu bị cắt."
+    response = image_exam_response(f"{fence}latex\n{partial}\n{fence}", finish_reason)
+    assert response.exam_question_count is None
+    assert response.suggested_latex is None
+
+
+def test_composer_reports_image_provider_timeout_without_returning_a_sample():
+    from httpx import ReadTimeout
+
+    provider = MagicMock(api_key="test-key", provider="gemini", model="test", base_url="", timeout=60)
+    with patch("backend.routers.composer.default_ai_provider_service", provider), patch(
+        "backend.routers.composer.httpx.Client"
+    ) as http_client:
+        http_client.return_value.__enter__.return_value.post.side_effect = ReadTimeout("test")
+        response = client.post("/api/v1/composer/chat", json={
+            "message": "soạn đề", "images": ["data:image/png;base64,test"],
+        })
+    assert response.status_code == 200
+    result = response.json()
+    assert "quá thời gian" in result["reply"]
+    assert result["suggested_latex"] is None
+    assert result["diffs"] == []
+    assert result["image_processing_failed"] is True
+    assert http_client.return_value.__enter__.return_value.post.call_count == 2
+
+
+@pytest.mark.parametrize("initial_failure", ["read_timeout", "gateway_timeout", "truncated"])
+def test_composer_recovers_image_exam_in_order(initial_failure):
+    import json
+    import httpx
+    from backend.routers.composer import IMAGE_CHAT_STREAM
+
+    images = [f"data:image/png;base64,image{number}" for number in range(4)]
+    first = r"\section*{PHẦN I}" + "\n" + r"\begin{ex}Câu vắt trang đã đủ dữ kiện.\end{ex}"
+    third = r"\section*{PHẦN II}" + "\n" + r"\begin{ex}Câu trang ba.\end{ex}"
+    fourth = r"\begin{ex}Câu trang bốn.\end{ex}"
+    calls = []
+
+    def provider_reply(request):
+        parts = json.loads(request.content)["messages"][-1]["content"]
+        urls = [part["image_url"]["url"] for part in parts if part["type"] == "image_url"]
+        calls.append(urls)
+        if len(calls) == 1:
+            if initial_failure == "read_timeout":
+                raise httpx.ReadTimeout("test", request=request)
+            if initial_failure == "gateway_timeout":
+                return httpx.Response(504)
+            return httpx.Response(200, json={
+                "choices": [{"message": {"content": first}, "finish_reason": "length"}],
+            })
+        assert "ẢNH ĐẦU TIÊN" in parts[0]["text"]
+        page = images.index(urls[0])
+        latex = [first, "", third, fourth][page]
+        fence = "\x60" * 3
+        body = f"{fence}latex\n{latex}\n{fence}" if latex else "QUESY_NO_QUESTION_START"
+        return httpx.Response(200, json={
+            "choices": [{"message": {"content": body}, "finish_reason": "stop"}],
+        })
+
+    service = MagicMock(api_key="test-key", provider="custom", model="test", base_url="http://mock/v1", timeout=60)
+    http_client = httpx.Client(transport=httpx.MockTransport(provider_reply))
+    with patch("backend.routers.composer.default_ai_provider_service", service), patch(
+        "backend.routers.composer.httpx.Client", return_value=http_client
+    ):
+        response = client.post(
+            "/api/v1/composer/chat", headers={"Accept": IMAGE_CHAT_STREAM},
+            json={"message": "soan de" if initial_failure == "read_timeout" else "soạn đề", "images": images},
+        )
+    assert response.status_code == 200
+    assert response.headers["content-type"] == IMAGE_CHAT_STREAM
+    assert response.headers["x-accel-buffering"] == "no"
+    events = [json.loads(line) for line in response.text.splitlines()]
+    assert any("ảnh 4/4" in event.get("progress", "") for event in events)
+    result = events[-1]["result"]
+    assert result["suggested_latex"] == "\n\n".join([first, third, fourth])
+    assert result["exam_question_count"] == 3
+    assert result["image_processing_failed"] is False
+    assert calls == [images, images[:2], images[1:3], images[2:], images[3:]]
+
+
+def test_composer_does_not_publish_partial_exam_after_split():
+    import httpx
+
+    service = MagicMock(api_key="test-key", provider="custom", model="test", base_url="http://mock/v1", timeout=60)
+    replies = iter([
+        httpx.Response(504),
+        httpx.Response(200, json={"choices": [{"message": {"content": r"\begin{ex}Câu đã đọc.\end{ex}"}}]}),
+        httpx.Response(200, json={"choices": [{"message": {"content": "QUESY_INCOMPLETE_QUESTION"}}]}),
+    ])
+    http_client = httpx.Client(transport=httpx.MockTransport(lambda _: next(replies)))
+    with patch("backend.routers.composer.default_ai_provider_service", service), patch(
+        "backend.routers.composer.httpx.Client", return_value=http_client
+    ):
+        response = client.post("/api/v1/composer/chat", json={
+            "message": "soạn đề", "images": ["data:image/png;base64,first", "data:image/png;base64,second"],
+        })
+    result = response.json()
+    assert result["image_processing_failed"] is True
+    assert result["suggested_latex"] is None
+    assert "ảnh 2" in result["reply"]
+
+
+def test_composer_respects_image_provider_rate_limit():
+    service = MagicMock(api_key="test-key", provider="custom", model="test", base_url="http://mock/v1", timeout=60)
+    with patch("backend.routers.composer.default_ai_provider_service", service), patch(
+        "backend.routers.composer.httpx.Client"
+    ) as http_client:
+        post = http_client.return_value.__enter__.return_value.post
+        post.return_value.status_code = 429
+        response = client.post("/api/v1/composer/chat", json={
+            "message": "soạn đề", "images": ["data:image/png;base64,first", "data:image/png;base64,second"],
+        })
+    post.assert_called_once()
+    assert response.json()["image_processing_failed"] is True
+    assert "giới hạn lượt" in response.json()["reply"]
+
+
+def test_compiler_keeps_numbering_from_the_transcribed_exam():
+    from backend.services.composer_service import ensure_full_latex_document
+
+    source = r"""\section*{PHẦN II. Đúng/Sai}
+\textit{Thí sinh trả lời từ câu 13 đến câu 16.}
+\begin{ex}Câu phần II.\end{ex}
+\section*{PHẦN III. Trả lời ngắn}
+\textit{Thí sinh trả lời từ câu 17 đến câu 22.}
+\setcounter{ex}{16}
+\begin{ex}Câu phần III.\end{ex}"""
+    result = ensure_full_latex_document(source)
+    assert r"\setcounter{ex}{12}" + "\n" + r"\begin{ex}" in result
+    assert result.count(r"\setcounter{ex}{16}") == 1
+    assert r"\setcounter{ex}{0}" not in result
+
+
+def test_image_exam_normalizes_false_markers_before_loading_or_compiling():
+    from backend.routers.composer import image_exam_response
+    from backend.services.composer_service import ensure_full_latex_document
+
+    source = r"""\begin{ex}
+Xét tính đúng sai của các khẳng định sau.
+\choiceTF[1]
+{\True $\dfrac{1}{\sqrt{2}} > 0$}
+{\False $\dfrac{1}{\sqrt{2}} < 0$}
+{ \False Tập hợp $\{0\}$ rỗng.}
+{\True $0 < 1$}
+\end{ex}"""
+    expected = source.replace(r"\False ", "")
+    fence = "\x60" * 3
+    response = image_exam_response(f"{fence}latex\n{source}\n{fence}", "STOP")
+
+    assert response.exam_question_count == 1
+    assert response.suggested_latex == expected
+    assert r"\False" not in response.reply
+    assert ensure_full_latex_document(source) == ensure_full_latex_document(expected)
+
+
+SPLIT_LIMITS_EXAM = r"""\begin{ex}
+Xét bảng biến thiên sau.
+\begin{tikzpicture}
+  \tkzTabInit[lgt=1.2]{$x$/0.7,$y'$/0.7,$y$/2}{$-\infty$,$-2$,$-1$,$0$,$+\infty$}
+  \tkzTabLine{, -, 0, +, d, +, 0, -, }
+  \tkzTabVar{+/$+\infty$,-/${\frac{1}{2}}$,+/$+\infty$,
+    -D/$-\infty$,+/$3$,-/$-\infty$}
+\end{tikzpicture}
+\choice{\True $-1$}{$-2$}{$0$}{$3$}
+\end{ex}"""
+
+
+def test_generated_variation_table_repairs_split_limits_for_both_chat_paths():
+    from backend.routers.composer import copilot_chat_response, image_exam_response
+    from backend.services.composer_service import ensure_full_latex_document
+    from backend.services.tikz_renderer import wrap_tikz_in_standalone_document
+
+    fence = "\x60" * 3
+    reply = f"{fence}latex\n{SPLIT_LIMITS_EXAM}\n{fence}"
+    fixed = SPLIT_LIMITS_EXAM.replace("+/$+\\infty$,\n    -D/", "+D-/$+\\infty$/\n    ")
+    assert fixed != SPLIT_LIMITS_EXAM
+    for result in (
+        copilot_chat_response(ChatRequest(message="Tạo câu hỏi"), reply),
+        image_exam_response(reply, "STOP"),
+    ):
+        assert result.suggested_latex == fixed
+        assert fixed in result.reply
+
+    picture = SPLIT_LIMITS_EXAM.split(r"\begin{tikzpicture}", 1)[1].split(r"\end{tikzpicture}", 1)[0]
+    assert r"+D-/$+\infty$/" in wrap_tikz_in_standalone_document(picture)
+    assert ensure_full_latex_document(SPLIT_LIMITS_EXAM) == ensure_full_latex_document(fixed)
+
+
+def test_variation_table_repair_keeps_valid_and_ambiguous_rows():
+    from backend.services.latex_converter import normalize_variation_tables
+
+    known = r"+D-/$+\infty$/"
+    with_no_sign_row = "\n".join(
+        line for line in SPLIT_LIMITS_EXAM.splitlines() if r"\tkzTabLine" not in line
+    )
+    # Both sides are explicitly marked, so the derivative row is optional.
+    explicit = with_no_sign_row.replace("+/$+\\infty$,\n    -D/", "+D/$+\\infty$,\n    D-/")
+    assert known in normalize_variation_tables(explicit)
+    assert normalize_variation_tables(with_no_sign_row) == with_no_sign_row
+
+    fixed = normalize_variation_tables(SPLIT_LIMITS_EXAM)
+    commented = "\n".join("% " + line for line in SPLIT_LIMITS_EXAM.splitlines())
+    literal = "\\begin{verbatim}\n" + SPLIT_LIMITS_EXAM + "\n\\end{verbatim}"
+    combined = "\n".join((commented, literal, fixed, with_no_sign_row))
+    assert normalize_variation_tables(combined) == combined
+    assert len(fixed.splitlines()) == len(SPLIT_LIMITS_EXAM.splitlines())
+
+
+def test_composer_export_repairs_old_table_and_sets_choice_width_once():
+    from backend.services.composer_service import EX_TEST_CHOICE_WIDTH, ensure_full_latex_document
+
+    response = client.post("/api/v1/composer/export", json={"latex_code": SPLIT_LIMITS_EXAM})
+    assert response.status_code == 200
+    assert r"+D-/$+\infty$/" in response.text
+    assert response.text.count(EX_TEST_CHOICE_WIDTH) == 1
+    assert ensure_full_latex_document(response.text) == response.text
+
+    custom = r"""\documentclass{article}
+\usepackage{ex_test}
+\begin{document}
+Example.
+\end{document}"""
+    result = ensure_full_latex_document(custom)
+    assert result.count(EX_TEST_CHOICE_WIDTH) == 1
+    assert ensure_full_latex_document(result) == result
 
 
 def test_composer_frontend_localstorage_quota_guard_and_compress_image():

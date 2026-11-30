@@ -14,6 +14,8 @@ from backend.services.latex_converter import (
 from backend.services.crop_service import CropService, default_crop_service
 from backend.services.tagging_service import auto_tag_question
 from backend.services.ai_provider_service import default_ai_provider_service
+from backend.services.admin_settings import selected_ai_service
+from backend.services.local_ocr import recognize_image, recognize_png
 
 try:
     from sqlalchemy.orm import Session
@@ -97,7 +99,25 @@ def get_confidence_badge(score: float) -> str:
     return "RED"
 
 
-def extract_text_from_file(file_path: str, filename: Optional[str] = None) -> str:
+IMAGE_TYPES = {".png", ".jpg", ".jpeg", ".webp"}
+ANSWER_HEADER = re.compile(
+    r"(?:^|\n)[^\S\n]*(?:(?:B[ẢA]NG\s+)?[ĐD][ÁA]P\s+[ÁA]N\b|"
+    r"HƯỚNG\s+DẪN\s+CHẤM|LỜI\s+GIẢI\s+CHI\s+TIẾT)",
+    re.IGNORECASE,
+)
+
+
+def uploaded_image_pages(path: Path) -> List[Path]:
+    if path.suffix.lower() in IMAGE_TYPES and re.match(r"^\d{2,}_", path.name):
+        return sorted(
+            (page for page in path.parent.iterdir()
+             if re.match(r"^\d{2,}_", page.name) and page.suffix.lower() in IMAGE_TYPES),
+            key=lambda page: int(page.name.split("_", 1)[0]),
+        )
+    return [path]
+
+
+def extract_text_from_file(file_path: str, filename: Optional[str] = None, *, local_ocr: bool = False) -> str:
     path = Path(file_path)
     if not path.exists():
         raise FileNotFoundError(f"File not found: {file_path}")
@@ -126,19 +146,34 @@ def extract_text_from_file(file_path: str, filename: Optional[str] = None) -> st
         if not HAS_PYPDF:
             raise ImportError("pypdf is required to extract PDF files")
         reader = pypdf.PdfReader(str(path))
-        full_text = []
-        for page in reader.pages:
-            t = page.extract_text()
-            if t:
-                full_text.append(t)
+        full_text = [page.extract_text() or "" for page in reader.pages]
+        if local_ocr and any(not text.strip() for text in full_text):
+            import pymupdf
+            with pymupdf.open(path) as pdf:
+                for index, text in enumerate(full_text):
+                    if text.strip():
+                        continue
+                    page = pdf[index]
+                    images = page.get_image_info()
+                    if not images:
+                        continue
+                    zoom = min(220 / 72, 3500 / max(page.rect.width, page.rect.height))
+                    for image in images:
+                        box = pymupdf.Rect(image["bbox"])
+                        if box.get_area() >= page.rect.get_area() * 0.85:
+                            # Avoid enlarging a full-page scan beyond the original pixel density.
+                            zoom = min(zoom, max(image["width"], image["height"]) / max(box.width, box.height))
+                    full_text[index] = recognize_png(
+                        page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=False).tobytes("png")
+                    )
         return "\n\n".join(full_text)
 
     elif ext in [".txt", ".md", ".json"]:
         return path.read_text(encoding="utf-8", errors="ignore")
 
-    else:
-        fn = filename or path.name
-        return f"Tài liệu số hóa từ tệp ảnh: {fn}"
+    elif ext in IMAGE_TYPES and local_ocr:
+        return "\n\n".join(recognize_image(page) for page in uploaded_image_pages(path))
+    return ""
 
 
 class AnswerKeyExtractor:
@@ -154,16 +189,11 @@ class AnswerKeyExtractor:
             "raw_key_text": ""
         }
 
-        key_header_pattern = re.compile(
-            r'(?:^|\n)(?:BẢNG\s+ĐÁP\s+ÁN|ĐÁP\s+ÁN|HƯỚNG\s+DẪN\s+CHẤM|ĐÁP\s+ÁN\s+VÀ\s+LỜI\s+GIẢI|LỜI\s+GIẢI\s+CHI\s+TIẾT)[\s\:\-\_]*(.*)',
-            re.IGNORECASE | re.DOTALL
-        )
-
-        match = key_header_pattern.search(full_text)
+        match = ANSWER_HEADER.search(full_text)
         if not match:
             return results
 
-        raw_key_text = match.group(0).strip()
+        raw_key_text = full_text[match.start():].strip()
         results["raw_key_text"] = raw_key_text
 
         # 1. Parse Part I answers
@@ -243,16 +273,12 @@ class ExamLayoutSegmenter:
         cleaned = text.strip()
         header_meta = cls._extract_header_metadata(cleaned)
 
-        answer_split = re.split(
-            r'(?:^|\n)(?=(?:BẢNG\s+ĐÁP\s+ÁN|ĐÁP\s+ÁN|HƯỚNG\s+DẪN\s+CHẤM|ĐÁP\s+ÁN\s+VÀ\s+LỜI\s+GIẢI))',
-            cleaned,
-            flags=re.IGNORECASE
-        )
-        exam_body = answer_split[0]
-        answer_body = answer_split[1] if len(answer_split) > 1 else ""
+        key = ANSWER_HEADER.search(cleaned)
+        exam_body = cleaned[:key.start()] if key else cleaned
+        answer_body = cleaned[key.start():].lstrip() if key else ""
 
         part_pattern = re.compile(
-            r'(?:^|\n)(PHẦN\s+(?:III|II|I|[1-3])[\.\:\-\s]+[^\n]*)',
+            r'(?:^|\n)(PH[ẦA]N\s+(?:III|II|I|[1-3])[\.\:\-\s]+[^\n]*)',
             re.IGNORECASE
         )
         parts_splits = part_pattern.split(exam_body)
@@ -266,11 +292,11 @@ class ExamLayoutSegmenter:
                 hdr = parts_splits[i].strip()
                 content = parts_splits[i + 1] if i + 1 < len(parts_splits) else ""
                 hdr_lower = hdr.lower()
-                if re.search(r'phần\s+(?:iii|3)\b', hdr_lower):
+                if re.search(r'ph[ầa]n\s+(?:iii|3)\b', hdr_lower):
                     part3_text = content
-                elif re.search(r'phần\s+(?:ii|2)\b', hdr_lower):
+                elif re.search(r'ph[ầa]n\s+(?:ii|2)\b', hdr_lower):
                     part2_text = content
-                elif re.search(r'phần\s+(?:i|1)\b', hdr_lower):
+                elif re.search(r'ph[ầa]n\s+(?:i|1)\b', hdr_lower):
                     part1_text = content
         else:
             part1_text = exam_body
@@ -352,7 +378,7 @@ class AIExamParser:
             except Exception as e:
                 logger.warning(f"PDF image extraction warning for {path}: {e}")
 
-        raw_text = extract_text_from_file(str(path), filename=fn)
+        raw_text = extract_text_from_file(str(path), filename=fn, local_ocr=True)
         layout = ExamLayoutSegmenter.segment(raw_text)
         answer_keys = AnswerKeyExtractor.extract_answers_and_solutions(raw_text)
 
@@ -369,9 +395,6 @@ class AIExamParser:
         # Part III: Short Answer
         p3_questions = self._parse_part3(layout["part3_text"], answer_keys, extracted_images)
         parsed_questions.extend(p3_questions)
-
-        if not parsed_questions:
-            parsed_questions = parse_raw_text_to_questions(raw_text)
 
         green_count = 0
         yellow_count = 0
@@ -469,7 +492,7 @@ class AIExamParser:
 
         if matches and len(matches) >= 2:
             stem = body[:matches[0].start()].strip()
-            correct_ans_letter = answer_keys.get("part1_answers", {}).get(q_num, "A")
+            correct_ans_letter = answer_keys.get("part1_answers", {}).get(q_num)
 
             for m in matches:
                 lbl = m.group(1).upper()
@@ -571,7 +594,7 @@ class AIExamParser:
                     if len(parts) > 1 and not explanation:
                         explanation = sanitize_latex(parts[1].strip())
 
-                is_true = q_answers.get(lbl, (lbl in ("a", "b")))
+                is_true = q_answers.get(lbl)
 
                 sub_stmts.append({
                     "label": lbl,
@@ -615,7 +638,7 @@ class AIExamParser:
             for i in range(1, len(splits), 2):
                 q_num = int(splits[i])
                 body = splits[i + 1] if i + 1 < len(splits) else ""
-                expected_ans = answer_keys.get("part3_answers", {}).get(q_num, "10")
+                expected_ans = answer_keys.get("part3_answers", {}).get(q_num, "")
                 sol = answer_keys.get("solutions", {}).get(q_num, "Tính toán giá trị trực tiếp từ công thức.")
 
                 clean_stem = sanitize_latex(repair_math_delimiters(body.strip()))
@@ -633,6 +656,7 @@ class AIExamParser:
                     "stem": clean_stem,
                     "correct_answer": expected_ans,
                     "expected_answer": expected_ans,
+                    "short_answer_value": expected_ans,
                     "tolerance": 0.01,
                     "explanation": sol,
                     "image_urls": image_urls
@@ -648,23 +672,11 @@ def parse_raw_text_to_questions(text: str) -> List[Dict[str, Any]]:
     """Heuristic parser to segment Vietnamese exam text into structured questions."""
     layout = ExamLayoutSegmenter.segment(text)
     answer_keys = AnswerKeyExtractor.extract_answers_and_solutions(text)
-    return default_ai_parser._parse_part1(layout["part1_text"], answer_keys, []) or [
-        {
-            "id": 1,
-            "code": "EXTRACT-001",
-            "stem": text.split("\n")[0] if text else "Nội dung câu hỏi",
-            "item_format": "SINGLE_CHOICE",
-            "options": [
-                {"label": "A", "content": "Phương án A", "is_correct": True, "is_fixed": False},
-                {"label": "B", "content": "Phương án B", "is_correct": False, "is_fixed": False},
-                {"label": "C", "content": "Phương án C", "is_correct": False, "is_fixed": False},
-                {"label": "D", "content": "Phương án D", "is_correct": False, "is_fixed": False},
-            ],
-            "explanation": "Lời giải chi tiết đang được cập nhật.",
-            "confidence_score": 85.0,
-            "confidence": 85.0
-        }
-    ]
+    return (
+        default_ai_parser._parse_part1(layout["part1_text"], answer_keys, [])
+        + default_ai_parser._parse_part2(layout["part2_text"], answer_keys, [])
+        + default_ai_parser._parse_part3(layout["part3_text"], answer_keys, [])
+    )
 
 
 def parse_document_file(file_path: str, filename: Optional[str] = None) -> Tuple[List[Dict[str, Any]], float]:
@@ -675,12 +687,13 @@ def parse_document_file(file_path: str, filename: Optional[str] = None) -> Tuple
     return questions, avg_confidence
 
 
-def process_digitize_job(job_id: str):
+def process_digitize_job(job_id: str, local_only: bool = False):
     """Worker task executed asynchronously or in background to process an AIDigitizeJob."""
     if not HAS_DB:
         logger.error("Database models not available for process_digitize_job")
         return
 
+    active_ai = selected_ai_service(default_ai_provider_service)
     db: Session = SessionLocal()
     try:
         job = db.query(AIDigitizeJob).filter(AIDigitizeJob.id == job_id).first()
@@ -698,11 +711,12 @@ def process_digitize_job(job_id: str):
         avg_confidence: float = 0.0
 
         # Check if an external online AI Provider is configured in .env
-        if default_ai_provider_service.is_configured():
+        used_cloud = False
+        if not local_only and active_ai.is_configured():
             logger.info(
-                f"Using Online AI Provider ({default_ai_provider_service.provider.upper()} - {default_ai_provider_service.model}) for job {job_id}"
+                f"Using Online AI Provider ({active_ai.provider.upper()} - {active_ai.model}) for job {job_id}"
             )
-            set_job_progress(job_id, 45, f"Đang gửi nội dung sang AI ({default_ai_provider_service.provider.upper()}) để bóc tách câu hỏi...")
+            set_job_progress(job_id, 45, f"Đang gửi nội dung sang AI ({active_ai.provider.upper()}) để bóc tách câu hỏi...")
             p = Path(job.file_path)
             ext = p.suffix.lower()
 
@@ -710,8 +724,8 @@ def process_digitize_job(job_id: str):
             pdf_path: Optional[Union[str, Path]] = None
             doc_text = ""
 
-            if ext in [".png", ".jpg", ".jpeg", ".webp"]:
-                image_paths = [p]
+            if ext in IMAGE_TYPES:
+                image_paths = uploaded_image_pages(p)
             elif ext == ".pdf":
                 pdf_path = p
                 try:
@@ -764,20 +778,16 @@ def process_digitize_job(job_id: str):
             elif ext in [".txt", ".md"]:
                 doc_text = p.read_text(encoding="utf-8", errors="ignore")
 
-            # Check if there is an uploads subfolder with multiple images
-            parent_dir = p.parent
-            if parent_dir.name == job_id:
-                for img_candidate in sorted(parent_dir.glob("*.*")):
-                    if img_candidate.suffix.lower() in [".png", ".jpg", ".jpeg", ".webp"] and img_candidate not in image_paths:
-                        image_paths.append(img_candidate)
-
             try:
-                questions, avg_confidence = default_ai_provider_service.digitize_exam(
+                questions, avg_confidence = active_ai.digitize_exam(
                     document_text=doc_text,
                     image_paths=image_paths,
                     pdf_path=pdf_path,
                     filename=job.filename
                 )
+                used_cloud = bool(questions)
+                if not used_cloud:
+                    questions, avg_confidence = parse_document_file(job.file_path, job.filename)
             except Exception as ai_err:
                 logger.error(f"Online AI Provider execution error: {ai_err}. Falling back to high-fidelity local parser.")
                 questions, avg_confidence = parse_document_file(job.file_path, job.filename)
@@ -787,6 +797,11 @@ def process_digitize_job(job_id: str):
             logger.info("No online AI Provider configured in .env. Using high-fidelity local converter.")
             questions, avg_confidence = parse_document_file(job.file_path, job.filename)
 
+        if not questions:
+            raise ValueError("Không tìm thấy câu hỏi trong tài liệu. Kiểm tra ảnh và cấu trúc đề.")
+        for question in questions:
+            question["_pipeline_mode"] = "local" if local_only else "standard"
+            question["_ai_provider"] = active_ai.provider if used_cloud else "local_fallback"
         set_job_progress(job_id, 95, "Đang hoàn tất chuẩn hóa câu hỏi...")
         job.extracted_data = json.dumps(questions, ensure_ascii=False)
         job.confidence_score = avg_confidence
@@ -821,6 +836,7 @@ def process_digitize_job_2pass(job_id: str):
     from backend.services.layout_segmenter import detect_and_crop_regions
     from backend.routers.digitize import set_job_progress
 
+    active_ai = selected_ai_service(default_ai_provider_service)
     db: Session = SessionLocal()
     job = None
     try:
@@ -841,7 +857,11 @@ def process_digitize_job_2pass(job_id: str):
         job_dir.mkdir(parents=True, exist_ok=True)
 
         # Step 1: Uniform conversion to page images
-        page_images = convert_document_to_images(job.file_path, job_dir, target_dpi=200)
+        source = Path(job.file_path)
+        page_images = (
+            uploaded_image_pages(source) if source.suffix.lower() in IMAGE_TYPES
+            else convert_document_to_images(source, job_dir, target_dpi=200)
+        )
         if not page_images:
             p = Path(job.file_path)
             if p.suffix.lower() in [".png", ".jpg", ".jpeg", ".webp"]:
@@ -875,30 +895,32 @@ def process_digitize_job_2pass(job_id: str):
         avg_confidence: float = 95.0
 
         # Step 4: AI 2-Pass Digitization
-        if default_ai_provider_service.is_configured():
+        used_cloud = False
+        if active_ai.is_configured():
             set_job_progress(job_id, 70, f"AI Pass 1: Đang bóc tách văn bản, câu hỏi và đáp án...")
-            logger.info(f"Executing 2-Pass AI Digitization ({default_ai_provider_service.provider.upper()}) for job {job_id}")
+            logger.info(f"Executing 2-Pass AI Digitization ({active_ai.provider.upper()}) for job {job_id}")
             set_job_progress(job_id, 85, f"AI Pass 2: Đang dựng mã TikZ/Array song song cho {len(all_figures)} hình...")
-            questions, avg_confidence = default_ai_provider_service.digitize_exam_2pass(
-                annotated_page_images=enhanced_pages,
-                detected_figures=all_figures,
-                filename=job.filename
-            )
-        else:
+            try:
+                questions, avg_confidence = active_ai.digitize_exam_2pass(
+                    annotated_page_images=enhanced_pages,
+                    detected_figures=all_figures,
+                    filename=job.filename,
+                )
+                used_cloud = bool(questions)
+            except Exception:
+                logger.exception("2-Pass AI failed, trying local extraction")
+        if not used_cloud:
             set_job_progress(job_id, 75, "Đang phân tích cấu trúc đề thi (chế độ cục bộ)...")
-            logger.info("AI Provider not configured. Running offline simulation for 2-Pass pipeline.")
             questions, avg_confidence = parse_document_file(job.file_path, job.filename)
-            # If figures detected in offline mode, attach them to questions
-            if all_figures and questions:
-                fig = all_figures[0]
-                crop_url = fig.get("crop_url", "")
-                questions[0]["stem"] += f'\n\n<div class="crop-figure-fallback my-3 text-center"><img src="{crop_url}" class="max-h-72 inline-block rounded border border-slate-200" alt="{fig.get("id")}"/><div class="text-xs text-slate-500 mt-1">Đồ thị / bảng phát hiện tự động ({fig.get("id")})</div></div>'
+        if not questions:
+            raise ValueError("Không tìm thấy câu hỏi trong tài liệu. Kiểm tra ảnh và cấu trúc đề.")
 
         set_job_progress(job_id, 96, "Đang ghép nối đồ thị, chuẩn hóa phân số và hoàn tất...")
 
         # Attach metadata about detected figures
         for q in questions:
             q["_pipeline_mode"] = "test_2pass"
+            q["_ai_provider"] = active_ai.provider if used_cloud else "local_fallback"
             q["_detected_figures_count"] = len(all_figures)
 
         job.extracted_data = json.dumps(questions, ensure_ascii=False)
@@ -913,6 +935,7 @@ def process_digitize_job_2pass(job_id: str):
             job.status = "FAILED"
             job.error_message = str(e)
             db.commit()
+            set_job_progress(job_id, 0, f"Lỗi bóc tách: {e}")
     finally:
         db.close()
 

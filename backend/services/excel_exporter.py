@@ -5,7 +5,36 @@ Conforms to MoET Circular 32/2018/TT-BGDĐT and Circular 22/2021/TT-BGDĐT gradi
 
 import csv
 import io
+import unicodedata
 from typing import List, Dict, Any, Union
+from openpyxl import Workbook, load_workbook
+
+from backend.services.grading import score_rank
+
+HEADERS = [
+    "STT", "Số Báo Danh (SBD)", "Họ và Tên", "Mã Đề",
+    "Điểm Phần I (TN 4 lựa chọn)", "Điểm Phần II (Đúng/Sai)",
+    "Điểm Phần III (Trả lời ngắn)", "Tổng Điểm (Thang 10)", "Xếp Loại",
+]
+
+
+def score_rows(students):
+    for idx, student in enumerate(students, 1):
+        scores = [
+            float(student.get(f"score_part_{part}", 0.0)) for part in range(1, 4)
+        ]
+        total = round(student.get("total_score", sum(scores)), 2)
+        yield [
+            idx, student.get("student_code", f"{idx:04d}"),
+            student.get("full_name", f"Học sinh {idx}"),
+            student.get("variant_code", "101"), *scores, total, score_rank(total),
+        ]
+
+
+def csv_text_cell(value):
+    if value.lstrip().startswith(("=", "+", "-", "@")) or value.startswith(("\t", "\r", "\n")):
+        return "'" + value
+    return value
 
 
 def export_roster_to_csv_bytes(
@@ -25,47 +54,12 @@ def export_roster_to_csv_bytes(
     writer.writerow([f"Lớp: {classroom_name}", f"Tổng số học sinh: {len(students)}"])
     writer.writerow([])
 
-    # Header Row
-    headers = [
-        "STT",
-        "Số Báo Danh (SBD)",
-        "Họ và Tên",
-        "Mã Đề",
-        "Điểm Phần I (TN 4 lựa chọn)",
-        "Điểm Phần II (Đúng/Sai)",
-        "Điểm Phần III (Trả lời ngắn)",
-        "Tổng Điểm (Thang 10)",
-        "Xếp Loại"
-    ]
-    writer.writerow(headers)
-
-    # Student Rows
-    for idx, s in enumerate(students):
-        score_p1 = float(s.get("score_part_1", 0.0))
-        score_p2 = float(s.get("score_part_2", 0.0))
-        score_p3 = float(s.get("score_part_3", 0.0))
-        total_score = round(s.get("total_score", score_p1 + score_p2 + score_p3), 2)
-
-        # Vietnamese High School grading scale (Circular 22/2021)
-        if total_score >= 8.0:
-            rank = "Giỏi"
-        elif total_score >= 6.5:
-            rank = "Khá"
-        elif total_score >= 5.0:
-            rank = "Trung bình"
-        else:
-            rank = "Chưa đạt"
-
+    writer.writerow(HEADERS)
+    for row in score_rows(students):
         writer.writerow([
-            idx + 1,
-            s.get("student_code", f"{idx + 1:04d}"),
-            s.get("full_name", f"Học sinh {idx + 1}"),
-            s.get("variant_code", "101"),
-            f"{score_p1:.2f}",
-            f"{score_p2:.2f}",
-            f"{score_p3:.2f}",
-            f"{total_score:.2f}",
-            rank
+            csv_text_cell(value) if isinstance(value, str) else
+            f"{value:.2f}" if isinstance(value, float) else value
+            for value in row
         ])
 
     return output.getvalue().encode('utf-8')
@@ -73,49 +67,77 @@ def export_roster_to_csv_bytes(
 
 def parse_student_roster_csv(csv_text_or_bytes: Union[str, bytes]) -> List[Dict[str, str]]:
     """Parses an uploaded student list CSV or TSV file."""
-    if isinstance(csv_text_or_bytes, bytes):
-        # Handle UTF-8 BOM if present
-        text = csv_text_or_bytes.decode('utf-8-sig', errors='ignore')
-    else:
-        text = csv_text_or_bytes
+    text = (
+        csv_text_or_bytes.decode("utf-8-sig")
+        if isinstance(csv_text_or_bytes, bytes) else csv_text_or_bytes.lstrip("\ufeff")
+    )
+    for delimiter in (",", ";", "\t"):
+        students = parse_roster_rows(csv.reader(io.StringIO(text), delimiter=delimiter))
+        if students:
+            return students
+    return []
 
-    reader = csv.reader(io.StringIO(text))
-    students: List[Dict[str, str]] = []
 
-    header_found = False
-    sbd_idx, name_idx, dob_idx, gender_idx = 1, 2, 3, 4
-
-    for row in reader:
-        if not row or not any(row):
+def parse_roster_rows(rows):
+    aliases = {
+        "student_code": {"sbd", "so bao danh", "so bao danh (sbd)", "ma hoc sinh", "student_code"},
+        "full_name": {"ho va ten", "ho ten", "ten hoc sinh", "full_name"},
+        "date_of_birth": {"ngay sinh", "date_of_birth"},
+        "gender": {"gioi", "gioi tinh", "gender"},
+    }
+    positions = {}
+    students = []
+    for row in rows:
+        values = [str(value).strip() if value is not None else "" for value in row]
+        if not any(values):
             continue
-
-        row_str = " ".join(row).lower()
-        if "sbd" in row_str or "họ và tên" in row_str or "họ tên" in row_str or "mã học sinh" in row_str:
-            header_found = True
-            for i, col in enumerate(row):
-                c = col.strip().lower()
-                if "sbd" in c or "mã" in c:
-                    sbd_idx = i
-                elif "họ" in c or "tên" in c:
-                    name_idx = i
-                elif "sinh" in c or "ngày" in c:
-                    dob_idx = i
-                elif "giới" in c:
-                    gender_idx = i
+        if not positions:
+            headers = [
+                "".join(c for c in unicodedata.normalize("NFD", value.lower())
+                        if not unicodedata.combining(c)).replace("đ", "d")
+                for value in values
+            ]
+            found = {
+                field: index for field, names in aliases.items()
+                for index, name in enumerate(headers) if name in names
+            }
+            if {"student_code", "full_name"} <= found.keys():
+                positions = found
             continue
-
-        if header_found:
-            sbd = row[sbd_idx].strip() if sbd_idx < len(row) else ""
-            name = row[name_idx].strip() if name_idx < len(row) else ""
-            dob = row[dob_idx].strip() if dob_idx < len(row) else ""
-            gender = row[gender_idx].strip() if gender_idx < len(row) else "Nam"
-
-            if sbd or name:
-                students.append({
-                    "student_code": sbd or f"{len(students) + 1:04d}",
-                    "full_name": name or f"Học sinh {len(students) + 1}",
-                    "date_of_birth": dob,
-                    "gender": gender
-                })
-
+        student = {
+            field: values[index] if (index := positions.get(field, len(values))) < len(values) else ""
+            for field in aliases
+        }
+        if student["student_code"] or student["full_name"]:
+            students.append(student)
     return students
+
+
+def parse_student_roster_xlsx(data):
+    workbook = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+    try:
+        return parse_roster_rows(workbook.active.iter_rows(values_only=True))
+    finally:
+        workbook.close()
+
+
+def export_roster_to_xlsx_bytes(students, classroom_name, exam_title):
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "Bảng điểm"
+    sheet.append([f"Bảng điểm - {exam_title}"])
+    sheet.append([f"Lớp: {classroom_name}"])
+    sheet.append(HEADERS)
+    for row in score_rows(students):
+        sheet.append(row)
+        for cell in sheet[sheet.max_row]:
+            if isinstance(cell.value, str):
+                cell.data_type = "s"
+            elif isinstance(cell.value, float):
+                cell.number_format = "0.00"
+    sheet.freeze_panes = "D4"
+    for column, width in zip("ABCDEFGHI", (7, 23, 32, 14, 30, 30, 32, 27, 16)):
+        sheet.column_dimensions[column].width = width
+    output = io.BytesIO()
+    workbook.save(output)
+    return output.getvalue()

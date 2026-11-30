@@ -1,10 +1,39 @@
 import uuid
+from functools import cache
 from typing import Dict, Any, List, Optional
 from backend.models import (
     Grade, Subject, ContentStrand, Topic, Lesson, LearningOutcome,
     ProblemArchetype, Question, QuestionOption, SubStatement,
     ExamMatrix, ExamMatrixItem
 )
+
+
+@cache
+def _test_authorization():
+    from backend.database import SessionLocal
+    from backend.models import User
+    from backend.services.auth_service import create_access_token
+
+    with SessionLocal() as db:
+        user = db.query(User).filter_by(email="teacher@quesy.vn").one()
+        token = create_access_token({"sub": user.id})
+    return {"Authorization": f"Bearer {token}"}
+
+
+def authenticated_client(app):
+    from fastapi.testclient import TestClient
+
+    return TestClient(app, headers=_test_authorization())
+
+
+def create_browser_account(page, base_url):
+    credentials = {"email": f"browser-{uuid.uuid4().hex}@example.test", "password": "test-password"}
+    response = page.request.post(base_url + "/api/v1/auth/register", data={
+        **credentials, "full_name": "Giáo viên kiểm thử",
+    })
+    assert response.status == 201, response.text()
+    return credentials
+
 
 def create_grade_data(overrides: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     uid = str(uuid.uuid4())[:8]

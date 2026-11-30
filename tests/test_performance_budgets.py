@@ -1,6 +1,6 @@
 import time
 import pytest
-from fastapi.testclient import TestClient
+from factories import authenticated_client
 from backend.main import app
 from backend.database import SessionLocal
 from backend.models import MasterExam, ExamMatrix
@@ -11,7 +11,7 @@ from backend.services.tagging_service import cosine_similarity
 
 @pytest.fixture(scope="module")
 def client():
-    return TestClient(app)
+    return authenticated_client(app)
 
 @pytest.fixture(scope="module")
 def db_session():

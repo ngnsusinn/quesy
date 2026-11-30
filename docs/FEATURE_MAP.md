@@ -48,9 +48,9 @@ Thanh Header được cố định tại đỉnh trang (`sticky top-0 z-40`). Ch
 | 5 | Huy hiệu đếm số lượng | `#bank-count-badge` | Nằm trong `#nav-btn-itembank` | Hiển thị tổng số câu hỏi khả dụng trong ngân hàng | `GET /api/v1/questions/count` |
 | 6 | Tab Ma trận đề | `#nav-btn-matrix` | Cụm tab trung tâm (vị trí 4) | Gọi `app.navigateTo('/matrix')` | `GET /matrix`, `GET /api/v1/matrices` |
 | 7 | Tab Sinh & Trộn đề | `#nav-btn-shuffler` | Cụm tab trung tâm (vị trí 5) | Gọi `app.navigateTo('/shuffler')` | `GET /shuffler`, `GET /api/v1/exams` |
-| 8 | Nút Đăng nhập | `#auth-guest-controls button:nth-child(1)` | Góc trên cùng bên phải | Mở hộp thoại xác thực `app.auth.openAuthModal('login')` | `POST /api/v1/auth/login` |
-| 9 | Nút Đăng ký | `#auth-guest-controls button:nth-child(2)` | Góc trên cùng bên phải | Mở hộp thoại đăng ký `app.auth.openAuthModal('register')` | `POST /api/v1/auth/register` |
-| 10 | Menu Tài khoản Giáo viên | `#auth-user-dropdown` | Góc trên cùng bên phải (khi đã login) | Hiển thị thông tin giáo viên và nút Đăng xuất | `POST /api/v1/auth/logout` |
+| 8 | Màn hình đăng nhập | `#auth-form` | Khi mở hệ thống mà chưa có phiên hợp lệ | Xác thực và mở trang đã chọn | `POST /api/v1/auth/login`, `GET /api/v1/auth/me` |
+| 9 | Nút Đăng ký | `#auth-tab-register` | Màn hình đăng nhập | Mở biểu mẫu tạo tài khoản | `POST /api/v1/auth/register` |
+| 10 | Menu tài khoản | `#auth-profile-trigger` | Góc trên cùng bên phải sau khi đăng nhập | Xem thông tin tài khoản và đăng xuất | `POST /api/v1/auth/logout` |
 
 ---
 
@@ -291,7 +291,7 @@ Tất cả các modal được thiết kế chuẩn Apple Modal Sheet với lớ
 ![Modal Đăng Nhập](screenshots/06_modal_auth_login.png)
 ![Modal Đăng Ký](screenshots/06b_modal_auth_register.png)
 
-- **Mục đích:** Đăng nhập và đăng ký tài khoản giáo viên với JWT Token hoặc OAuth (Google, GitHub).
+- **Mục đích:** Đăng ký và đăng nhập tài khoản giáo viên bằng email và mật khẩu lưu trong Quesy. Máy chủ cấp JWT sau khi xác thực.
 - **Các phần tử tương tác:**
   1. Nút Đóng (✕): Nằm góc phải trên, gọi `app.auth.closeAuthModal()`.
   2. Tab Đăng nhập (`#auth-tab-login`): Kích hoạt giao diện đăng nhập.
@@ -300,8 +300,7 @@ Tất cả các modal được thiết kế chuẩn Apple Modal Sheet với lớ
   5. Ô Địa chỉ Email (`#auth-input-email`): Nhập email tài khoản.
   6. Ô Mật khẩu (`#auth-input-password`): Nhập mật khẩu bảo mật.
   7. Nút Hành Động Chính (`#auth-submit-btn`): Gửi yêu cầu đăng nhập hoặc đăng ký tới API `POST /api/v1/auth/login` hoặc `POST /api/v1/auth/register`.
-  8. Nút Đăng nhập qua Google: Kích hoạt luồng OAuth `POST /api/v1/auth/oauth/google`.
-  9. Nút Đăng nhập qua GitHub: Kích hoạt luồng OAuth `POST /api/v1/auth/oauth/github`.
+  8. Nút đăng nhập tài khoản mẫu hiển thị khi cấu hình phát triển bật tài khoản mẫu.
 
 ---
 
@@ -445,16 +444,15 @@ FastAPI tự động sinh tài liệu chuẩn OpenAPI 3.1 cho toàn bộ 74 endp
 
 Dưới đây là bảng tổng mục 74 điểm cuối API backend, phân loại theo Router và liên kết với các thành phần frontend:
 
-### 10.1. Nhóm API Xác Thực Người Dùng (Auth Router - 6 Endpoints)
+### 10.1. Nhóm API Xác Thực Người Dùng (Auth Router - 5 Endpoints)
 
 | Phương thức | Đường dẫn API | Tóm tắt chức năng | Hàm xử lý backend | Nơi gọi tại Frontend |
 | :---: | :--- | :--- | :--- | :--- |
 | `POST` | `/api/v1/auth/register` | Đăng ký tài khoản giáo viên mới | `auth.register` | Modal Xác Thực (Tab Đăng ký) |
 | `POST` | `/api/v1/auth/login` | Đăng nhập tài khoản, cấp JWT token | `auth.login` | Modal Xác Thực (Tab Đăng nhập) |
-| `GET` | `/api/v1/auth/me` | Lấy thông tin tài khoản hiện hành | `auth.get_current_user` | Khởi tạo Header (`app.auth.init`) |
+| `GET` | `/api/v1/auth/me` | Lấy thông tin tài khoản hiện hành | `auth.get_me` | API xác thực người dùng |
 | `POST` | `/api/v1/auth/logout` | Đăng xuất và hủy phiên làm việc | `auth.logout` | Menu Tài khoản giáo viên Header |
-| `POST` | `/api/v1/auth/oauth/google` | Đăng nhập liên kết tài khoản Google | `auth.oauth_google` | Nút Google trong Modal Xác thực |
-| `POST` | `/api/v1/auth/oauth/github` | Đăng nhập liên kết tài khoản GitHub | `auth.oauth_github` | Nút GitHub trong Modal Xác thực |
+| `GET` | `/api/v1/auth/config` | Đọc cấu hình hiển thị tài khoản mẫu | `auth.auth_config` | Khởi tạo Header (`app.auth.init`) |
 
 ### 10.2. Nhóm API Soạn Đề & Biên Dịch LaTeX (Composer Router - 8 Endpoints)
 

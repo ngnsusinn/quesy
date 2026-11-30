@@ -1,6 +1,6 @@
 import io
 import pytest
-from fastapi.testclient import TestClient
+from factories import authenticated_client
 
 from backend.main import app
 from backend.schemas import CognitiveLevel, ItemFormat, QuestionStatus
@@ -8,7 +8,7 @@ from backend.schemas import CognitiveLevel, ItemFormat, QuestionStatus
 
 @pytest.fixture
 def client():
-    return TestClient(app)
+    return authenticated_client(app)
 
 
 # -----------------------------------------------------------------
@@ -673,9 +673,10 @@ def test_api_exam_latex_sanitization_and_canonical_true_false_format(client):
 
     latex_out = generate_variant_latex(mock_variant, is_solution=False)  # type: ignore[arg-type]
     assert r"\choiceTF[1]" in latex_out
-    assert r"{\True Tập xác định với $D = \mathbb{R} \setminus \{-1\}$}" in latex_out
-    assert r"{\True Tiệm cận đứng là $x = -1$}" in latex_out
-    assert r"{\True Tiệm cận ngang là $y = 1$}" in latex_out
+    assert r"{Tập xác định với $D = \mathbb{R} \setminus \{-1\}$}" in latex_out
+    assert r"{Tiệm cận đứng là $x = -1$}" in latex_out
+    assert r"{Tiệm cận ngang là $y = 1$}" in latex_out
+    assert r"\True" not in latex_out
     assert r"{Đạo hàm luôn âm với mọi $x \neq -1$}" in latex_out
     assert "SYSTEM\\_PARAM\\_01" in latex_out
     assert r"\framebox{\textbf{Mã đề: 505}}" in latex_out

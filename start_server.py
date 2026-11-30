@@ -12,9 +12,6 @@ sys.path.insert(0, str(PROJECT_ROOT))
 os.environ["PYTHONPATH"] = str(PROJECT_ROOT)
 
 import uvicorn
-from backend.database import engine, Base, SessionLocal
-from backend.seed_data import seed_database
-from backend.models import Question
 
 
 def is_port_in_use(port: int, host: str = "127.0.0.1") -> bool:
@@ -107,26 +104,7 @@ def setup_and_run():
             print(f"[!] Cổng {port} đang bận. Tự động chuyển sang cổng mới: {new_port}")
             port = new_port
 
-    # 1. Initialize Tables
-    print("[1/3] Khởi tạo cấu trúc bảng Cơ sở dữ liệu...")
-    Base.metadata.create_all(bind=engine)
-
-    # 2. Seed Data if database is empty
-    print("[2/3] Kiểm tra & nạp dữ liệu chuẩn hóa Thông tư 32...")
-    db = SessionLocal()
-    try:
-        q_count = db.query(Question).count()
-        if q_count < 30:
-            print(f"       Ngân hàng hiện có {q_count} câu. Đang nạp bộ dữ liệu mẫu Toán 12...")
-            seed_database(db, force_reset=False)
-            print(f"       Đã nạp thành công! Tổng câu hỏi: {db.query(Question).count()}")
-        else:
-            print(f"       Ngân hàng đã sẵn sàng ({q_count} câu hỏi).")
-    finally:
-        db.close()
-
-    # 3. Start Server
-    print("[3/3] Khởi động máy chủ Quesy API & Web Studio...")
+    print("Khởi động máy chủ Quesy API & Web Studio...")
     print(f"       -> Ứng dụng Web Studio: http://{host}:{port}")
     print(f"       -> Tài liệu Swagger API: http://{host}:{port}/docs")
     print(f"       -> Health check:         http://{host}:{port}/health")

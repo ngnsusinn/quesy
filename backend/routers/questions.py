@@ -1,7 +1,8 @@
 import json
 from typing import List, Optional, Any, Dict
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import AliasChoices, BaseModel, Field, ConfigDict
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from backend.database import get_db
 from backend.models import Question, QuestionOption, SubStatement
@@ -66,8 +67,8 @@ class QuestionCreate(BaseModel):
     cognitive_level: CognitiveLevel = CognitiveLevel.RECOGNITION
     item_format: ItemFormat = ItemFormat.SINGLE_CHOICE
     stem: str
-    short_answer_key: Optional[str] = None
-    tolerance: Optional[float] = 0.0
+    short_answer_key: Optional[str] = Field(None, validation_alias=AliasChoices("short_answer_key", "short_answer_value"))
+    tolerance: Optional[float] = Field(0.0, ge=0)
     image_urls: Optional[List[str]] = []
     explanation: Optional[str] = None
     source_reference: Optional[str] = None
@@ -90,8 +91,8 @@ class QuestionUpdate(BaseModel):
     cognitive_level: Optional[str] = None
     item_format: Optional[str] = None
     stem: Optional[str] = None
-    short_answer_key: Optional[str] = None
-    tolerance: Optional[float] = None
+    short_answer_key: Optional[str] = Field(None, validation_alias=AliasChoices("short_answer_key", "short_answer_value"))
+    tolerance: Optional[float] = Field(None, ge=0)
     explanation: Optional[str] = None
     source_reference: Optional[str] = None
     status: Optional[str] = None
@@ -273,6 +274,8 @@ def create_question(payload: QuestionCreate, db: Session = Depends(get_db)):
         cognitive_level=payload.cognitive_level,
         item_format=payload.item_format,
         stem=payload.stem,
+        short_answer_key=payload.short_answer_key,
+        tolerance=payload.tolerance,
         image_urls=images_str,
         explanation=payload.explanation,
         source_reference=payload.source_reference,
@@ -383,7 +386,11 @@ def delete_question(question_id: str, db: Session = Depends(get_db)):
     if not q:
         raise HTTPException(status_code=404, detail="Question not found")
     db.delete(q)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Câu hỏi đang được sử dụng trong đề thi đã lưu.") from exc
     return None
 
 

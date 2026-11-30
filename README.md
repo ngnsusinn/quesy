@@ -6,7 +6,6 @@
 ![Python](https://img.shields.io/badge/Python-3.10%20--%203.14-blue?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/Backend-FastAPI%20%2B%20SQLAlchemy-009688?logo=fastapi&logoColor=white)
 ![Frontend](https://img.shields.io/badge/Frontend-Vanilla%20SPA%20%2B%20Apple%20HIG-000000?logo=apple&logoColor=white)
-![Pytest](https://img.shields.io/badge/Tests-289%2F289%20Passing-brightgreen?logo=pytest&logoColor=white)
 ![Formal Invariants](https://img.shields.io/badge/Invariants-8028%20Verified%20(Z3%20SMT)-blueviolet)
 
 ---
@@ -28,11 +27,12 @@
 |---|---|
 | **LaTeX Exam Composer** | Preamble-free editor, Apple HIG split-view with live PDF preview, multimodal AI Copilot (clipboard image paste `Ctrl+V`, natural language search & replace, 1-click syntax repair, and diff review). |
 | **2-Pass AI Digitizer** | Pass 1: Layout segmentation, OpenCV CLAHE contrast enhancement, and WebP asset cropping.<br>Pass 2: Semantic extraction, KaTeX math normalization, native TikZ/`tkz-tab` compilation, and duplicate detection ($\ge 90\%$ cosine similarity blocked). |
-| **Assessment Matrix** | 3-tier taxonomy tree (Topic $\rightarrow$ Lesson $\rightarrow$ Archetype) $\times$ 3 exam parts $\times$ 4 Bloom cognitive tiers. Real-time question stock validation (`Kho: {stock}`). |
+| **Assessment Matrix** | 3-tier taxonomy tree (Topic $\rightarrow$ Lesson $\rightarrow$ Archetype) $\times$ 3 exam parts $\times$ 4 Bloom cognitive tiers. Each teacher has private saved matrices and exams, with real-time counts from the shared question bank. |
 | **Safe Shuffling Engine** | 4 mathematically verified rules: progressive scoring, Option Anchoring (locks dependent choices to D), passage contiguity, and automated cross-variant key matrix generation. |
 | **Vector PDF & ZIP Publishing** | Produces bundled `.ZIP` publications containing variant PDFs, step-by-step solution keys, master answer sheets (PDF & CSV UTF-8 BOM), and standard 2025 OMR bubble sheets. |
-| **Question Item Bank** | 6-tier cascading taxonomy filters, 100% persistent SQLite/PostgreSQL storage, Apple HIG pagination, on-demand KaTeX rendering (<10ms), and 1-click save from Composer. |
-| **Auth & Security** | PBKDF2-HMAC-SHA256 (600,000 iterations), JWT HS256 lifecycle, role-based access control (`ADMIN`, `TEACHER`, `STUDENT`), and Google/GitHub OAuth2. |
+| **Question Item Bank** | Shared bank with 6-tier taxonomy filters, MySQL storage, pagination, on-demand KaTeX rendering, and save from Composer. |
+| **Teacher Grading** | Private class rosters, CSV/XLSX import, per-variant grading, answer-sheet scanning, score distribution and item analysis, and CSV/XLSX grade reports. |
+| **Auth & Security** | Local email and password accounts, PBKDF2-HMAC-SHA256 (600,000 iterations), JWT HS256 lifecycle, and role-based access control (`ADMIN`, `TEACHER`, `STUDENT`). |
 
 ---
 
@@ -47,7 +47,7 @@
   ├── /digitize  ──► OpenCV Preprocessing + Multimodal LLM  ──► KaTeX / TikZ
   ├── /matrix    ──► Matrix Constraint Solver (Real-time stock validation)
   ├── /exams     ──► Safe Shuffler (Option Anchor + Passage Contiguity)
-  └── /questions ──► SQLAlchemy ORM ──► SQLite / PostgreSQL (storage/quesy.db)
+  └── /questions ──► SQLAlchemy ORM ──► MySQL / MariaDB
 ```
 
 ---
@@ -58,6 +58,7 @@
 - **Python:** 3.10 – 3.14
 - **Node.js:** 18+ or 20+ (for MathJax vector rendering worker)
 - **Google Chrome / Chromium** (headless vector fallback)
+- **MySQL / MariaDB** with an application database and an account that can create tables and read or write data.
 
 ### 2. Setup
 ```bash
@@ -77,6 +78,18 @@ npm install
 cp .env.example .env
 ```
 
+Set `DATABASE_URL` in `.env` before starting Quesy. See [.env.example](.env.example) for
+connection and TLS settings. New tables use `utf8mb4` for Vietnamese text and mathematical content.
+
+To move an existing SQLite database, point `DATABASE_URL` at an empty MySQL schema, stop Quesy, then run:
+
+```bash
+python -m scripts.migrate_sqlite_to_mysql storage/quesy.db --apply --backup storage/quesy-before-mysql.db
+```
+
+The migration keeps the original file, saves a verified backup, and copies data in one transaction.
+Old matrices and saved exams without a recorded owner are retained for recovery and hidden from account lists.
+
 ### 3. Run Application
 ```bash
 # Recommended: Smart launcher with automatic DB init, seed data, and port auto-recovery
@@ -93,14 +106,16 @@ docker-compose up --build -d
 - **Swagger API Docs:** [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs)
 - **Health Check:** [http://127.0.0.1:8000/health](http://127.0.0.1:8000/health)
 
+Sign in or create a teacher account before opening the Studio. API clients can obtain an access token from
+`POST /api/v1/auth/login` and send it in the `Authorization: Bearer <token>` header.
+For local testing, `ENABLE_DEMO_ACCOUNTS=true` enables the sample accounts.
+
 ---
 
 ## Testing & Formal Verification
 
-Quesy enforces strict 100% test pass rates across all modules:
-
 ```bash
-# 1. Run full automated test suite (289/289 passing)
+# 1. Run the automated test suite. Set QUESY_TEST_DATABASE_URL to use a dedicated MySQL test database.
 pytest -v
 
 # 2. Run formal mathematical verification of exam invariants (Z3 SMT solver)
@@ -109,6 +124,20 @@ python scripts/formal_verification_exam_invariants.py
 # 3. Run full end-to-end pipeline verification (creates genuine PDF & ZIP bundles)
 python scripts/verify_pipeline.py
 ```
+
+---
+
+## Chấm thi và số hóa cục bộ
+
+- Trong **Chấm thi**, đăng nhập bằng tài khoản giáo viên, tạo lớp, nhập danh sách có cột **Số báo danh** và **Họ và tên**, rồi mở kỳ chấm từ đề gốc đã trộn. Mỗi kỳ giữ bản đáp án và trọng số của các mã đề tại thời điểm mở.
+- Có thể nhập đáp án bằng bàn phím hoặc tải **mẫu phiếu Quesy**, in A4 và quét ảnh hoặc camera. Mẫu hỗ trợ 12 câu trắc nghiệm, 4 câu đúng/sai và 6 câu trả lời ngắn. Kiểm tra các ô tô chưa rõ và đối chiếu học sinh trước khi lưu điểm. Định dạng số báo danh là văn bản trong Excel để giữ số 0 đầu.
+- Mở **Số hóa** hoặc truy cập `/digitize`. Chọn một tệp PDF, DOCX, TXT hoặc sắp xếp nhiều trang ảnh, rồi bấm **Bắt đầu số hóa**. Đối chiếu tài liệu ở cột trái, chỉnh sửa và đánh dấu câu cần lưu ở cột phải. Chọn **Số hóa cục bộ** cho ảnh hoặc PDF scan để chạy OCR tiếng Việt trên máy chủ Quesy. Docker đã có Tesseract và dữ liệu ngôn ngữ. Khi chạy trực tiếp, cài Tesseract với `vie` và `eng` rồi thêm vào `PATH` hoặc đặt `TESSERACT_CMD`. [Hướng dẫn cài Tesseract](https://tesseract-ocr.github.io/tessdoc/Installation.html)
+
+### Cấu hình đăng nhập
+
+Quesy dùng tài khoản email và mật khẩu lưu trong cơ sở dữ liệu của ứng dụng.
+
+Đặt `SECRET_KEY` với ít nhất 32 ký tự ngẫu nhiên để phiên tiếp tục hoạt động sau khi khởi động lại. Docker Compose dùng cấu hình production và tắt tài khoản mẫu. Đặt `QUESY_ADMIN_EMAIL` và `QUESY_ADMIN_PASSWORD` nếu cần tạo tài khoản quản trị khi khởi tạo.
 
 ---
 
@@ -127,3 +156,24 @@ python scripts/verify_pipeline.py
 ## License
 
 Distributed under the MIT License. Developed and maintained by [@ngnsusinn](https://github.com/ngnsusinn).
+## Quản trị Quesy
+
+Đăng nhập bằng tài khoản `ADMIN` được khởi tạo qua `QUESY_ADMIN_EMAIL` và
+`QUESY_ADMIN_PASSWORD`, rồi chọn **Quản trị** trong menu tài khoản hoặc mở
+`/admin`. Khi thay đổi vai trò hoặc khóa/mở tài khoản, nhập mật khẩu của quản
+trị viên và lý do. Phiên cũ của tài khoản được vô hiệu hóa. Trang này cũng cho
+phép thêm mục danh mục, xem số tham chiếu và đổi nhãn của một mục.
+
+Cấu hình dịch vụ **Mặc định** lấy từ môi trường đang chạy. Để cung cấp thêm lựa
+chọn, đặt `QUESY_AI_MODELS` thành danh sách tên mô hình phân cách bằng dấu phẩy
+và `QUESY_TECTONIC_ENDPOINTS` thành đối tượng JSON ánh xạ tên sang URL biên dịch.
+Các mô hình dùng cùng nhà cung cấp và khóa AI của môi trường. Chọn cấu hình,
+thử bằng mẫu, rồi kích hoạt. Muốn quay về cấu hình liền trước, chọn lại cấu
+hình đó và thử trước khi kích hoạt.
+
+Trang quản trị hiển thị trạng thái tác vụ số hóa và nhật ký thay đổi. Bản sao
+gồm các bảng của ứng dụng và tệp trong `storage/assets`, `storage/uploads`.
+Ứng dụng lưu bản sao trong `storage/admin-backups`. Bảo vệ và quản lý thư mục
+này như dữ liệu sản xuất. Diễn tập kiểm tra SHA-256 và khôi phục bảng dữ liệu
+vào SQLite tạm để đối chiếu số dòng và khóa ngoại. Tệp đính kèm được phục hồi
+vào thư mục tạm trong cùng lượt diễn tập.

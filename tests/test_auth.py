@@ -5,7 +5,7 @@ Verifies:
 - POST /api/v1/auth/register (successful registration, 400 on duplicate email, 422 on short password)
 - POST /api/v1/auth/login (success with 200 + token, 401 on wrong password, 401 on nonexistent email, 403 on inactive)
 - GET /api/v1/auth/me (200 with valid Bearer token, 401 on invalid/missing/expired token)
-- POST /api/v1/auth/oauth/google and POST /api/v1/auth/oauth/github (new user creation, existing user profile sync)
+- Local credentials and rejection of legacy external sign-in sessions
 - POST /api/v1/auth/logout
 - Default seeded accounts login (teacher@quesy.vn and admin@quesy.vn)
 - Role authorization dependency enforcement (require_role)
@@ -259,8 +259,9 @@ def test_auth_get_me_valid_and_invalid_token():
     bad_res = client.get("/api/v1/auth/me", headers={"Authorization": "Bearer fake.token.here"})
     assert bad_res.status_code == 401
 
-    # 3. Missing Authorization header
-    none_res = client.get("/api/v1/auth/me")
+    # 3. The browser session works without a bearer header.
+    assert client.get("/api/v1/auth/me").status_code == 200
+    none_res = TestClient(app).get("/api/v1/auth/me")
     assert none_res.status_code == 401
 
 
@@ -268,68 +269,28 @@ def test_auth_get_me_valid_and_invalid_token():
 # 4. OAUTH GOOGLE & GITHUB FLOWS
 # ==============================================================================
 
-def test_auth_oauth_google_flow():
-    """Verifies OAuth Google login creating a new user and syncing an existing user."""
-    oauth_email = f"google_{uuid.uuid4().hex[:8]}@gmail.com"
+def test_only_local_authentication_routes_and_sessions():
+    config = client.get("/api/v1/auth/config")
+    assert config.status_code == 200
+    assert set(config.json()) == {"demo_accounts"}
+    assert client.get("/api/v1/auth/oauth/google/start").status_code == 404
+    assert client.get("/api/v1/auth/oauth/github/start").status_code == 404
+    assert client.post("/api/v1/auth/oauth/complete").status_code == 404
 
-    # Step 1: New user registration via Google OAuth
-    res1 = client.post("/api/v1/auth/oauth/google", json={
-        "email": oauth_email,
-        "full_name": "Google User 1",
-        "oauth_provider": "google",
-        "oauth_id": "google-sub-12345",
-        "avatar_url": "https://lh3.googleusercontent.com/avatar1.jpg"
-    })
-    assert res1.status_code == 200
-    data1 = res1.json()
-    assert "access_token" in data1
-    assert data1["user"]["email"] == oauth_email
-    assert data1["user"]["oauth_provider"] == "google"
-    assert data1["user"]["avatar_url"] == "https://lh3.googleusercontent.com/avatar1.jpg"
-
-    # Step 2: Existing user login via Google OAuth with updated avatar
-    res2 = client.post("/api/v1/auth/oauth/google", json={
-        "email": oauth_email,
-        "full_name": "Google User 1 Updated",
-        "oauth_provider": "google",
-        "oauth_id": "google-sub-12345",
-        "avatar_url": "https://lh3.googleusercontent.com/avatar_new.jpg"
-    })
-    assert res2.status_code == 200
-    data2 = res2.json()
-    assert data2["user"]["email"] == oauth_email
-    assert data2["user"]["full_name"] == "Google User 1 Updated"
-    assert data2["user"]["avatar_url"] == "https://lh3.googleusercontent.com/avatar_new.jpg"
-
-
-def test_auth_oauth_github_flow():
-    """Verifies OAuth GitHub login creating a new user and syncing an existing user."""
-    oauth_email = f"github_{uuid.uuid4().hex[:8]}@github.com"
-
-    # Step 1: New user registration via GitHub OAuth
-    res1 = client.post("/api/v1/auth/oauth/github", json={
-        "email": oauth_email,
-        "full_name": "GitHub Dev",
-        "oauth_provider": "github",
-        "oauth_id": "gh-99999",
-        "avatar_url": "https://avatars.githubusercontent.com/u/99999"
-    })
-    assert res1.status_code == 200
-    data1 = res1.json()
-    assert "access_token" in data1
-    assert data1["user"]["email"] == oauth_email
-    assert data1["user"]["oauth_provider"] == "github"
-
-    # Step 2: Existing user login via GitHub OAuth
-    res2 = client.post("/api/v1/auth/oauth/github", json={
-        "email": oauth_email,
-        "full_name": "GitHub Dev Senior",
-        "oauth_provider": "github",
-        "oauth_id": "gh-99999"
-    })
-    assert res2.status_code == 200
-    data2 = res2.json()
-    assert data2["user"]["full_name"] == "GitHub Dev Senior"
+    db = SessionLocal()
+    try:
+        previous_oauth_user = User(
+            email=f"legacy-{uuid.uuid4().hex}@example.com",
+            full_name="Legacy user",
+            role="TEACHER",
+            oauth_provider="google",
+        )
+        db.add(previous_oauth_user)
+        db.commit()
+        token = create_access_token({"sub": previous_oauth_user.id})
+    finally:
+        db.close()
+    assert client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {token}"}).status_code == 401
 
 
 # ==============================================================================
@@ -343,6 +304,55 @@ def test_auth_logout():
     data = res.json()
     assert data["success"] is True
     assert "logged out" in data["message"].lower()
+
+
+@pytest.mark.parametrize(("method", "path"), [
+    ("GET", "/api/v1/taxonomy/tree"),
+    ("GET", "/api/v1/questions"),
+    ("GET", "/api/v1/composer/templates"),
+    ("GET", "/api/v1/composer/pdf/sample.pdf"),
+    ("GET", "/api/v1/digitize/jobs/sample"),
+    ("GET", "/api/v1/matrices"),
+    ("GET", "/api/v1/matrix"),
+    ("GET", "/api/v1/exams/sample/export-pdf"),
+    ("GET", "/api/v1/grading/classrooms"),
+    ("GET", "/storage/assets/sample.webp"),
+    ("POST", "/api/v1/upload"),
+    ("POST", "/api/v1/exams/generate"),
+])
+def test_feature_routes_require_session(method, path):
+    response = TestClient(app).request(method, path)
+    assert response.status_code == 401
+    assert response.headers["www-authenticate"] == "Bearer"
+    assert "no-store" in response.headers["cache-control"]
+
+
+def test_cookie_session_allows_files_and_revokes_on_logout(tmp_path, monkeypatch):
+    from backend.services.auth_service import SESSION_COOKIE
+
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    (assets / "test-asset.txt").write_text("fixture", encoding="utf-8")
+    monkeypatch.setattr("backend.main.STORAGE_DIR", tmp_path)
+    browser = TestClient(app, base_url="https://testserver")
+    credentials = {"email": f"cookie-{uuid.uuid4().hex}@example.test", "password": "test-password"}
+    assert browser.post("/api/v1/auth/register", json={**credentials, "full_name": "Cookie tester"}).status_code == 201
+    response = browser.post("/api/v1/auth/login", json=credentials)
+    assert response.status_code == 200
+    cookie = response.headers["set-cookie"].lower()
+    assert all(flag in cookie for flag in ("httponly", "secure", "samesite=lax"))
+    assert browser.get("/api/v1/questions?limit=1").status_code == 200
+    asset = browser.get("/storage/assets/test-asset.txt")
+    assert asset.status_code == 200 and asset.text == "fixture"
+    sibling = {"Origin": "https://sibling.testserver", "Sec-Fetch-Site": "same-site"}
+    assert browser.get("/api/v1/questions", headers=sibling).status_code == 403
+    assert browser.post("/api/v1/auth/logout", headers=sibling).status_code == 403
+    assert browser.get("/api/v1/auth/me").status_code == 200
+    old_cookie = browser.cookies.get(SESSION_COOKIE)
+    assert browser.post("/api/v1/auth/logout").status_code == 200
+    assert browser.cookies.get(SESSION_COOKIE) is None
+    browser.cookies.set(SESSION_COOKIE, old_cookie)
+    assert browser.get("/api/v1/questions").status_code == 401
 
 
 def test_auth_seeded_default_accounts():
@@ -366,6 +376,17 @@ def test_auth_seeded_default_accounts():
     admin_data = res_admin.json()
     assert admin_data["user"]["role"] == "ADMIN"
     assert "access_token" in admin_data
+
+
+def test_demo_accounts_are_unavailable_when_disabled(monkeypatch):
+    from backend.config import settings
+
+    monkeypatch.setattr(settings, "ENABLE_DEMO_ACCOUNTS", False)
+    guest = TestClient(app)
+    assert not guest.get("/api/v1/auth/config").json()["demo_accounts"]
+    assert guest.post("/api/v1/auth/login", json={
+        "email": "admin@quesy.vn", "password": "admin123456",
+    }).status_code == 401
 
 
 def test_require_role_dependency_logic():

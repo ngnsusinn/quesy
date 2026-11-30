@@ -29,6 +29,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from backend.main import app
+from factories import create_browser_account
 
 
 def find_free_port():
@@ -44,7 +45,7 @@ class ServerThread(threading.Thread):
         super().__init__(daemon=True)
         self.host = host
         self.port = port
-        config = uvicorn.Config(app, host=host, port=port, log_level="warning")
+        config = uvicorn.Config(app, host=host, port=port, log_level="warning", timeout_graceful_shutdown=5)
         self.server = uvicorn.Server(config)
 
     def run(self):
@@ -52,6 +53,7 @@ class ServerThread(threading.Thread):
 
     def stop(self):
         self.server.should_exit = True
+        self.join(timeout=20)
 
 
 def test_e2e_dashboard_hub_and_quick_launchpad():
@@ -85,6 +87,7 @@ def test_e2e_dashboard_hub_and_quick_launchpad():
 
             context = browser.new_context(viewport={"width": 1440, "height": 900})
             page = context.new_page()
+            create_browser_account(page, f"http://127.0.0.1:{port}")
 
             def on_console(msg):
                 if msg.type == "error":

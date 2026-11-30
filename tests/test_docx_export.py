@@ -83,8 +83,8 @@ def test_generate_variant_latex_structure_and_national_standards():
     it1 = SimpleNamespace(
         variant_order_index=1,
         question=q1,
-        option_mapping={"A": "A", "B": "B", "C": "C", "D": "D"},
-        answer_key="A"
+        option_mapping={"A": "B", "B": "C", "C": "A", "D": "D"},
+        answer_key="B"
     )
 
     # Mock Question 2: Đúng / Sai 4 ý
@@ -144,14 +144,15 @@ def test_generate_variant_latex_structure_and_national_standards():
     assert r"\begin{minipage}[t]{0.58\textwidth}" in latex_exam
     assert r"\textbf{SỞ GIÁO DỤC VÀ ĐÀO TẠO}" in latex_exam
     assert r"\textbf{TRƯỜNG THPT CHUYÊN}" in latex_exam
-    assert r"\textbf{KỲ THI TỐT NGHIỆP THPT}" in latex_exam
-    assert r"\textbf{MÔN TOÁN}" in latex_exam
+    assert r"\textbf{Đề Thi Thử Tốt Nghiệp THPT 2025}" in latex_exam
+    assert r"\textbf{Môn: Toán học}" in latex_exam
     assert r"\framebox{\textbf{Mã đề: 205}}" in latex_exam
     assert r"\rule{\textwidth}{0.5pt}" in latex_exam
 
     # PHẦN I
     assert r"\noindent\textbf{PHẦN I. Câu trắc nghiệm nhiều phương án lựa chọn.}" in latex_exam
     assert r"\choice{" in latex_exam
+    assert r"\choice{$x = -1$}{$x = 0$}{$x = 1$}{$x = 2$}" in latex_exam
     assert r"\begin{center}" in latex_exam
     assert r"\begin{tikzpicture}" in latex_exam
     assert "QQQBLOCKLATEXSAFE" not in latex_exam
@@ -160,14 +161,15 @@ def test_generate_variant_latex_structure_and_national_standards():
     assert r"\setcounter{ex}{0}" in latex_exam
     assert r"\noindent\textbf{PHẦN II. Câu trắc nghiệm đúng sai.}" in latex_exam
     assert r"\choiceTF[1]" in latex_exam
-    assert r"{\True Tập xác định" in latex_exam
+    assert r"{Tập xác định" in latex_exam
     assert r"{Đồ thị hàm số có tiệm cận đứng" in latex_exam
-    assert r"{\True Đồ thị hàm số có tiệm cận ngang" in latex_exam
+    assert r"{Đồ thị hàm số có tiệm cận ngang" in latex_exam
     assert r"{Hàm số nghịch biến trên từng khoảng xác định.}" in latex_exam
 
     # PHẦN III có reset câu về 1 và \shortans
     assert r"\noindent\textbf{PHẦN III. Câu trắc nghiệm trả lời ngắn.}" in latex_exam
-    assert r"\shortans{10}" in latex_exam
+    assert r"\shortans{}" in latex_exam
+    assert r"\True" not in latex_exam
 
     # Đề thi không chứa môi trường loigiai
     assert r"\begin{loigiai}" not in latex_exam
@@ -175,6 +177,9 @@ def test_generate_variant_latex_structure_and_national_standards():
 
     # 2. Kiểm thử tạo mã LaTeX cho Hướng dẫn giải (is_solution=True)
     latex_sol = generate_variant_latex(variant, is_solution=True)  # type: ignore[arg-type]
+    assert r"\choice{$x = -1$}{\True $x = 0$}{$x = 1$}{$x = 2$}" in latex_sol
+    assert r"{\True Tập xác định" in latex_sol
+    assert r"\shortans{10}" in latex_sol
     assert r"\begin{loigiai}" in latex_sol
     assert r"\end{loigiai}" in latex_sol
     assert r"\begin{itemchoice}" in latex_sol

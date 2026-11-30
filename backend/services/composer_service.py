@@ -792,6 +792,50 @@ def fix_immini_choice_nesting(latex_text: str) -> str:
     return latex_text
 
 
+def normalize_false_statement_markers(latex: str) -> str:
+    """ex_test marks true statements with \\True and leaves false statements unmarked."""
+    if r"\False" not in latex:
+        return latex
+
+    commands = re.compile(r"(?P<choice>\\choiceTF(?![A-Za-z])(?:\s*\[[^\]\r\n]*\])?)|\\.|%[^\r\n]*")
+    whitespace = re.compile(r"(?:\s|%[^\r\n]*)*")
+    braces = re.compile(r"\\.|%[^\r\n]*|[{}]")
+    false_marker = re.compile(r"\\False(?![A-Za-z])[ \t]*")
+    removals = []
+    for command in commands.finditer(latex):
+        if not command.group("choice"):
+            continue
+        position = command.end()
+        for _ in range(4):
+            opening = whitespace.match(latex, position).end()
+            if not latex.startswith("{", opening):
+                break
+            content = whitespace.match(latex, opening + 1).end()
+            marker = false_marker.match(latex, content)
+            depth = 1
+            for token in braces.finditer(latex, opening + 1):
+                depth += (token.group() == "{") - (token.group() == "}")
+                if depth == 0:
+                    position = token.end()
+                    if marker:
+                        removals.append(marker.span())
+                    break
+            else:
+                break
+
+    for start, end in sorted(removals, reverse=True):
+        latex = latex[:start] + latex[end:]
+    return latex
+
+
+# ex_test initializes the label box before the document font is active.
+EX_TEST_CHOICE_WIDTH = (
+    r"\AtBeginDocument{\ifdefined\widthalpha\begingroup"
+    r"\settowidth{\dimen0}{\textbf{D.}}"
+    r"\ifdim\widthalpha<\dimen0\global\widthalpha=\dimen0\relax\fi\endgroup\fi}"
+)
+
+
 def ensure_full_latex_document(
     latex_source: str = "",
     mode: str = "dethi",
@@ -809,6 +853,7 @@ def ensure_full_latex_document(
     raw = (latex_source or latex_code or "").strip()
     if not raw:
         return raw
+    raw = normalize_false_statement_markers(raw)
 
     # Normalize mode
     norm_mode = "loigiai" if str(mode).strip().lower() in ("loigiai", "solcolor", "color", "solution", "true", "1") else "dethi"
@@ -853,8 +898,13 @@ def ensure_full_latex_document(
 
         # If ex_test is included, ensure the mode option matches requested mode
         if "ex_test" in raw:
-            raw = re.sub(r'\\usepackage\[[^\]]*\]\{ex_test\}', lambda m: f"\\usepackage[{norm_mode}]{{ex_test}}", raw)
-            raw = re.sub(r'\\usepackage\{ex_test\}', lambda m: f"\\usepackage[{norm_mode}]{{ex_test}}", raw)
+            choice_width = "" if EX_TEST_CHOICE_WIDTH in raw else EX_TEST_CHOICE_WIDTH
+            raw = re.sub(
+                r'\\usepackage(?:\[[^\]]*\])?\{ex_test\}',
+                lambda _: f"\\usepackage[{norm_mode}]{{ex_test}}{choice_width}",
+                raw,
+                count=1,
+            )
 
         raw = fix_immini_choice_nesting(raw)
         raw = sanitize_latex_for_xetex(raw)
@@ -874,18 +924,20 @@ def ensure_full_latex_document(
     # Automatically clean \large, \Large, \LARGE in or around section titles
     body = re.sub(r'\\(?:large|Large|LARGE)\s*', '', body)
 
-    # Automatically insert \setcounter{ex}{0} after section headers for PHẦN II, PHẦN III, PHẦN IV... if not present
+    # Preserve explicit counters and use the printed start number when a section gives one.
     parts = re.split(r'((?:\\noindent\s*)?\\textbf\{PHẦN\s+(?:II|III|IV|V|VI)[^}]*\}|(?:\\section\*?\{PHẦN\s+(?:II|III|IV|V|VI)[^}]*\})|PHẦN\s+(?:II|III|IV|V|VI)\.[^\n]*)', body, flags=re.IGNORECASE)
     if len(parts) > 1:
         reconstructed = [parts[0]]
         for j in range(1, len(parts), 2):
             header = parts[j]
             content = parts[j+1] if j+1 < len(parts) else ""
-            if r'\setcounter{ex}{0}' not in content[:300]:
-                if r'\begin{ex}' in content:
-                    content = content.replace(r'\begin{ex}', r'\setcounter{ex}{0}' + '\n' + r'\begin{ex}', 1)
-                else:
-                    content = r'\setcounter{ex}{0}' + '\n' + content
+            first_question = content.find(r'\begin{ex}')
+            if first_question != -1:
+                intro = content[:first_question]
+                if not re.search(r'\\setcounter\s*\{ex\}\s*\{\d+\}', intro):
+                    number = re.search(r'từ\s+câu\s+(\d+)\s+(?:đến|tới)\s+câu\s+\d+', header + intro, re.IGNORECASE)
+                    counter = max(0, int(number.group(1)) - 1) if number else 0
+                    content = intro + rf'\setcounter{{ex}}{{{counter}}}' + '\n' + content[first_question:]
             reconstructed.append(header + content)
         body = "".join(reconstructed)
 
@@ -904,7 +956,7 @@ def ensure_full_latex_document(
 \\usepackage{{tcolorbox}}
 \\tcbuselibrary{{skins,breakable,xparse}}
 \\usepackage[{norm_mode}]{{ex_test}}
-
+{EX_TEST_CHOICE_WIDTH}
 \\begin{{document}}
 {body}
 \\end{{document}}"""
@@ -1439,7 +1491,9 @@ def compile_with_remote_tectonic_api(
     """Compiles LaTeX using remote Tectonic Docker microservice (e.g. on armbian)."""
     start_time = time.perf_counter()
     if not api_url:
-        api_url = os.environ.get("LATEX_API_URL") or os.environ.get("TECTONIC_API_URL")
+        from backend.services.admin_settings import tectonic_url
+
+        api_url = tectonic_url()
 
     # If not explicitly configured in env or argument, check armbian default
     if not api_url:
@@ -1494,7 +1548,9 @@ def compile_latex_to_pdf(
     latex_source: str,
     output_pdf: Path,
     title: str = "Tài Liệu Soạn Thảo",
-    mode: str = "dethi"
+    mode: str = "dethi",
+    *,
+    allow_chromium: bool = True,
 ) -> Tuple[bool, str, int]:
     """Unified LaTeX Compiler:
     1. Checks if Remote Tectonic Docker API is available -> Compiles with remote Tectonic.
@@ -1507,7 +1563,7 @@ def compile_latex_to_pdf(
     ok, err, ms = compile_with_remote_tectonic_api(full_latex, output_pdf, title=title, mode=mode)
     if ok:
         return ok, err, ms
-    if "Lỗi Tectonic API:" in err:
+    if allow_chromium and "Lỗi Tectonic API:" in err:
         logger.warning(f"Remote Tectonic returned syntax error: {err}")
         return False, err, ms
 
@@ -1519,7 +1575,9 @@ def compile_latex_to_pdf(
         logger.warning(f"Local Tectonic compilation failed ({err}). Falling back to Headless Chromium engine.")
 
     # 3. Fallback to Chromium engine
-    return compile_latex_to_pdf_chromium(full_latex, output_pdf, title=title, mode=mode)
+    if allow_chromium:
+        return compile_latex_to_pdf_chromium(full_latex, output_pdf, title=title, mode=mode)
+    return False, err, ms
 
 
 # ---------------------------------------------------------------------------

@@ -10,7 +10,7 @@ Comprehensive Automated Test Suite for Composer AI Copilot:
 """
 
 import pytest
-from fastapi.testclient import TestClient
+from factories import authenticated_client
 from fastapi import FastAPI
 from backend.routers.composer import router as composer_router
 
@@ -29,7 +29,7 @@ from backend.routers.composer import (
     ChatRequest,
 )
 
-client = TestClient(app)
+client = authenticated_client(app)
 
 
 # ==============================================================================

@@ -1,12 +1,12 @@
 import pytest
 import io
 import zipfile
-from fastapi.testclient import TestClient
+from factories import authenticated_client
 from backend.main import app
 
 @pytest.fixture(scope="module")
 def client():
-    return TestClient(app)
+    return authenticated_client(app)
 
 
 def test_complete_end_to_end_assessment_workflow(client):

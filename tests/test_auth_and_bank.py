@@ -1,17 +1,10 @@
-import pytest
-from fastapi.testclient import TestClient
-from backend.main import app
-
-client = TestClient(app)
-
 import uuid
-import pytest
 from fastapi.testclient import TestClient
 from backend.main import app
-
-client = TestClient(app)
+from factories import authenticated_client
 
 def test_auth_register_and_login():
+    client = TestClient(app)
     unique_email = f"testteacher_{uuid.uuid4().hex[:6]}@quesy.vn"
     reg_res = client.post("/api/v1/auth/register", json={
         "email": unique_email,
@@ -39,6 +32,7 @@ def test_auth_register_and_login():
     assert me_data["email"] == unique_email
 
 def test_question_bank_count_and_filters():
+    client = authenticated_client(app)
     res = client.get("/api/v1/questions/count")
     assert res.status_code == 200
     counts = res.json()
@@ -50,6 +44,7 @@ def test_question_bank_count_and_filters():
     assert isinstance(list_res.json(), list)
 
 def test_composer_save_to_bank():
+    client = authenticated_client(app)
     latex_sample = r"""
     \begin{ex}
     Cho hàm số $y = x^3 - 3x$. Giá trị cực tiểu của hàm số là:

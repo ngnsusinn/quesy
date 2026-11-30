@@ -1,0 +1,505 @@
+@startuml uc-all
+actor Khách as Guest
+actor "Giáo viên" as Teacher
+actor "Quản trị viên" as Admin
+rectangle Quesy {
+  usecase "UC-01, UC-02\nTài khoản và phiên" as Auth
+  usecase "UC-03, UC-04\nNgân hàng và số hóa" as Bank
+  usecase "UC-05\nSoạn đề" as Compose
+  usecase "UC-06 đến UC-08\nLập và xuất bản đề" as Exam
+  usecase "UC-09, UC-10\nChấm thi" as Grade
+  usecase "UC-11\nQuản trị tài khoản và danh mục" as Access
+  usecase "UC-12\nCấu hình và giám sát vận hành" as Ops
+}
+Guest -- Auth
+Teacher -- Bank
+Teacher -- Compose
+Teacher -- Exam
+Teacher -- Grade
+Admin -- Auth
+Admin -- Access
+Admin -- Ops
+@enduml
+
+@startuml uc-prepare
+actor "Giáo viên" as Teacher
+actor "Dịch vụ AI" as AI
+actor Tectonic as Tex
+rectangle Quesy {
+  usecase "UC-03\nQuản lý ngân hàng" as Bank
+  usecase "UC-04\nSố hóa và hậu kiểm" as Digitize
+  usecase "UC-05\nSoạn đề" as Compose
+  usecase "UC-06\nLập ma trận" as Matrix
+  usecase "UC-07\nSinh đề gốc" as Generate
+  usecase "UC-08\nTrộn và xuất bản" as Publish
+}
+Teacher -- Bank
+Teacher -- Digitize
+Teacher -- Compose
+Teacher -- Matrix
+Teacher -- Generate
+Teacher -- Publish
+Digitize -- AI
+Compose -- AI
+Compose -- Tex
+Publish -- Tex
+@enduml
+
+@startuml uc-grade-admin
+actor "Giáo viên" as Teacher
+actor "Quản trị viên" as Admin
+actor "Người vận hành" as Operator
+rectangle Quesy {
+ usecase "UC-09\nTạo lớp và kỳ chấm" as Session
+ usecase "UC-10\nChấm và xuất điểm" as Grades
+ usecase "UC-11\nTài khoản và danh mục" as Accounts
+ usecase "UC-12\nCấu hình và vận hành" as Ops
+}
+Teacher -- Session
+Teacher -- Grades
+Admin -- Accounts
+Admin -- Ops
+Ops -- Operator
+@enduml
+
+@startuml class-bank
+class AIDigitizeJob {
+  id
+  filename
+  status
+  extracted_json
+}
+class Question {
+  id
+  stem
+  item_format
+  cognitive_level
+}
+class QuestionOption {
+  label
+  content
+  is_correct
+}
+class SubStatement {
+  label
+  content
+  is_true
+}
+class LearningOutcome
+class ProblemArchetype
+AIDigitizeJob ..> Question : duyệt câu
+Question "1" -- "0..*" QuestionOption
+Question "1" -- "0..*" SubStatement
+LearningOutcome "0..1" -- "0..*" Question
+LearningOutcome "1" -- "0..*" ProblemArchetype
+@enduml
+
+@startuml class-exam
+class ExamMatrix
+class ExamMatrixItem {
+  item_format
+  cognitive_level
+  quantity
+  points_per_item
+}
+class MasterExam
+class MasterExamItem {
+  section_number
+  question_number
+  points
+}
+class ExamVariant {
+  variant_code
+}
+class ExamVariantItem {
+  original_question_number
+  option_mapping
+  answer_key
+}
+class Question
+ExamMatrix "1" *-- "0..*" ExamMatrixItem
+ExamMatrix "0..1" -- "0..*" MasterExam
+MasterExam "1" *-- "0..*" MasterExamItem
+MasterExam "1" *-- "0..*" ExamVariant
+ExamVariant "1" *-- "0..*" ExamVariantItem
+MasterExamItem "0..*" -- "1" Question
+ExamVariantItem "0..*" -- "1" Question
+@enduml
+
+@startuml class-grade
+class User
+class ClassroomOwner
+class Classroom
+class Student
+class MasterExam
+class GradingSession {
+  classroom_id
+  master_exam_id
+  answer_keys
+}
+class GradedSubmission {
+  session_id
+  student_id
+  variant_code
+  result
+  revision
+}
+User "1" -- "0..*" ClassroomOwner
+ClassroomOwner "0..1" -- "1" Classroom
+Classroom "1" -- "0..*" Student
+Classroom "1" -- "0..*" GradingSession
+MasterExam "1" -- "0..*" GradingSession
+GradingSession "1" -- "0..*" GradedSubmission
+Student "1" -- "0..*" GradedSubmission
+@enduml
+
+@startuml class-admin
+class User
+class AccountRevision {
+  user_id
+  revision
+}
+class AdminEvent {
+  actor_id
+  action
+  target_id
+  details
+  created_at
+}
+class ServiceSelection {
+  service
+  active_profile
+  previous_profile
+  revision
+}
+User "1" -- "0..1" AccountRevision
+AdminEvent ..> User : actor_id
+AdminEvent ..> ServiceSelection : điều chỉnh cấu hình
+@enduml
+
+@startuml architecture
+component "Trình duyệt" as Browser
+component "FastAPI" as API
+database "MySQL / MariaDB" as DB
+folder "Tệp và bộ nhớ đệm" as Storage
+component "AI / OCR" as Workers
+component Tectonic
+Browser --> API : HTTP
+API --> DB : SQLAlchemy
+API --> Storage
+API --> Workers
+API --> Tectonic
+@enduml
+
+@startuml act-auth
+start
+repeat
+  :Nhập thông tin tài khoản;
+  :Kiểm tra email, mật khẩu và trạng thái;
+  if (Hợp lệ?) then (Có)
+    :Tạo tài khoản nếu đăng ký, cấp phiên;
+    stop
+  else (Không)
+    :Hiển thị lỗi để sửa thông tin;
+  endif
+repeat while (Tiếp tục?) is (Có)
+stop
+@enduml
+
+@startuml act-bank
+start
+repeat
+  :Mở kho và chọn bộ lọc;
+  :Xem chi tiết rồi nhập hoặc sửa câu;
+  if (Lưu được?) then (Có)
+    :Cập nhật kết quả trong kho;
+    stop
+  else (Không)
+    :Báo lỗi hoặc hiện câu tương đồng;
+  endif
+repeat while (Tiếp tục?) is (Có)
+stop
+@enduml
+
+@startuml act-digitize
+start
+repeat
+  :Chọn tệp và chế độ số hóa;
+  :Xem tiến độ rồi đối chiếu từng câu với nguồn;
+  if (Đạt kiểm tra?) then (Có)
+    :Chọn câu và lưu vào ngân hàng;
+    stop
+  else (Không)
+    :Sửa kết quả hoặc kiểm tra lại tệp;
+  endif
+repeat while (Tiếp tục?) is (Có)
+stop
+@enduml
+
+@startuml act-compose
+start
+repeat
+  :Soạn LaTeX hoặc mở mẫu đề;
+  :Biên dịch, xem PDF và đọc đề xuất AI nếu có;
+  if (Bản in đạt?) then (Có)
+    :Tải tệp hoặc lưu câu vào kho;
+    stop
+  else (Không)
+    :Đọc lỗi, sửa mã và thử lại;
+  endif
+repeat while (Tiếp tục?) is (Có)
+stop
+@enduml
+
+@startuml act-matrix
+start
+repeat
+  :Lập ma trận và chọn điều kiện loại trừ;
+  :Đếm tồn theo ô rồi rút câu chưa được dùng;
+  if (Rút đủ câu?) then (Có)
+    :Ghi đề gốc theo từng phần;
+    stop
+  else (Không)
+    :Báo thiếu và điều chỉnh đầu vào;
+  endif
+repeat while (Tiếp tục?) is (Có)
+stop
+@enduml
+
+@startuml act-shuffle
+start
+repeat
+  :Chọn đề gốc và cấu hình trộn;
+  :Hoán vị trong phần, cập nhật khóa đáp án;
+  if (Xuất được?) then (Có)
+    :Tải PDF hoặc ZIP và đối chiếu mã;
+    stop
+  else (Không)
+    :Kiểm tra đầu vào hoặc lỗi biên dịch;
+  endif
+repeat while (Tiếp tục?) is (Có)
+stop
+@enduml
+
+@startuml act-grade
+start
+repeat
+  :Mở kỳ chấm, chọn học sinh và mã đề;
+  :Nhập tay hoặc quét phiếu rồi xem trước điểm;
+  if (Rà soát xong?) then (Có)
+    :Lưu bài và cập nhật thống kê;
+    stop
+  else (Chưa)
+    :Sửa ô chưa rõ hoặc tải phiên bản mới;
+  endif
+repeat while (Tiếp tục?) is (Có)
+stop
+@enduml
+
+@startuml act-admin
+start
+repeat
+  :Chọn cấu hình hoặc yêu cầu vận hành;
+  :Đối chiếu quyền và thử trên môi trường kiểm tra;
+  if (Đạt yêu cầu?) then (Có)
+    :Duyệt áp dụng và ghi nhật ký;
+    stop
+  else (Không)
+    :Ghi lỗi và rà soát lại cấu hình;
+  endif
+repeat while (Tiếp tục?) is (Có)
+stop
+@enduml
+
+@startuml seq-auth
+participant "Khách" as A
+participant "Trình duyệt" as B
+participant "API xác thực" as C
+participant "CSDL" as D
+A -> B : Nhập thông tin
+B -> C : Gửi đăng ký
+C -> D : Tra cứu email
+D --> C : Kết quả tra cứu
+C -> D : Lưu tài khoản
+C --> B : Thông tin và phiên
+B --> A : Mở không gian làm việc
+@enduml
+
+@startuml seq-bank
+participant "Giáo viên" as A
+participant "Ngân hàng" as B
+participant "API câu hỏi" as C
+participant "CSDL" as D
+A -> B : Chọn bộ lọc
+B -> C : Gửi điều kiện lọc
+C -> D : Truy vấn bộ câu
+D --> C : Danh sách và nội dung
+C --> B : Trả kết quả
+A -> B : Sửa và xác nhận
+B -> C : Gửi dữ liệu cập nhật
+C -> D : Lưu thay đổi
+@enduml
+
+@startuml seq-digitize
+participant "Giáo viên" as A
+participant "Giao diện" as B
+participant "API số hóa" as C
+participant "Worker" as D
+A -> B : Chọn tệp
+B -> C : Tải tệp, chọn chế độ
+C --> B : 202 và mã tác vụ
+C -> D : Chạy OCR hoặc AI
+D --> C : Ghi kết quả trích xuất
+B -> C : Hỏi trạng thái
+C --> B : Trả câu để hậu kiểm
+A -> B : Duyệt câu để lưu
+B -> C : Gửi câu đã duyệt
+@enduml
+
+@startuml seq-composer
+participant "Giáo viên" as A
+participant "Composer" as B
+participant "API soạn đề" as C
+participant "Tectonic" as D
+A -> B : Nhập mã và biên dịch
+B -> C : Gửi nội dung LaTeX
+C -> D : Gửi nguồn đã đóng gói
+D --> C : PDF hoặc lỗi
+C --> B : Mã tài liệu hoặc lỗi
+B -> C : Tải PDF theo mã
+C --> B : Nội dung PDF
+B --> A : Hiện bản xem trước
+@enduml
+
+@startuml seq-matrix
+participant "Giáo viên" as A
+participant "Giao diện" as B
+participant "API ma trận và đề" as C
+participant "CSDL" as D
+A -> B : Yêu cầu kiểm tra ô
+B -> C : Gọi API ma trận
+C -> D : Đếm câu khả dụng
+C --> B : Trả số có và thiếu
+A -> B : Chọn sinh đề
+B -> C : Gửi ma trận và cấu hình
+C -> D : Rút câu, ghi đề gốc
+C --> B : Đề gốc hoặc báo thiếu
+@enduml
+
+@startuml seq-shuffle
+participant "Giáo viên" as A
+participant "Giao diện" as B
+participant "API đề thi" as C
+participant "Tectonic" as D
+A -> B : Chọn số mã và trộn
+B -> C : Yêu cầu trộn đề
+C --> B : Mã đề và khóa đáp án
+A -> B : Chọn xuất ấn phẩm
+B -> C : Yêu cầu tải gói ZIP
+C -> D : Biên dịch tài liệu LaTeX
+D --> C : PDF hoặc lỗi
+C --> B : Trả ZIP hoặc báo lỗi
+@enduml
+
+@startuml seq-session
+participant "Giáo viên" as A
+participant "Chấm thi" as B
+participant "API chấm" as C
+participant "CSDL" as D
+A -> B : Tạo lớp và nhập danh sách
+B -> C : Gửi thông tin và tệp
+C -> D : Ghi lớp và danh sách
+A -> B : Chọn đề đã trộn
+B -> C : Yêu cầu mở kỳ
+C -> D : Đọc khóa, ghi bản chụp
+C --> B : Trả kỳ chấm
+@enduml
+
+@startuml seq-grading
+participant "Giáo viên" as A
+participant "Chấm thi" as B
+participant "API chấm" as C
+participant "CSDL" as D
+A -> B : Nhập tay hoặc chọn ảnh
+B -> C : Quét phiếu nếu có
+C --> B : Trả ô tô và vùng nghi vấn
+A -> B : Rà soát và xác nhận
+B -> C : Xem trước rồi gửi bản ghi
+C -> D : Đối chiếu phiên bản, ghi điểm
+C --> B : Trả điểm hoặc xung đột
+B -> C : Tải bảng điểm
+C --> B : Trả CSV hoặc XLSX
+@enduml
+
+@startuml seq-admin-access
+actor "Quản trị viên" as Admin
+participant "Trang quản trị" as UI
+participant "API quản trị" as API
+database CSDL as DB
+Admin -> UI : Chọn tài khoản, quyền và lý do
+UI -> API : Gửi phiên bản và mật khẩu xác nhận
+API -> DB : Khóa tập tài khoản quản trị, đọc dữ liệu mới
+alt Quyền và phiên bản hợp lệ, còn quản trị viên
+  API -> DB : Đổi quyền / trạng thái, tăng phiên bản và ghi nhật ký
+  API --> UI : Trả tài khoản đã cập nhật
+else Thay đổi không hợp lệ
+  API --> UI : Báo xung đột hoặc lỗi xác nhận
+end
+@enduml
+
+@startuml seq-admin-ops
+actor "Quản trị viên" as Admin
+participant "API quản trị" as API
+participant "AI / Tectonic" as Service
+database CSDL as DB
+Admin -> API : Chọn cấu hình và thử bằng dữ liệu mẫu
+API -> Service : Gửi mẫu kiểm tra
+alt Dịch vụ trả kết quả hợp lệ
+  API --> Admin : Trả xác nhận thử kết nối
+  Admin -> API : Xác nhận kích hoạt
+  API -> DB : Lưu cấu hình mới và cấu hình liền trước
+else Dịch vụ lỗi
+  API --> Admin : Báo thử thất bại
+end
+@enduml
+
+@startuml act-admin-access
+start
+:Chọn tài khoản hoặc danh mục dùng chung;
+:Nhập thay đổi và lý do;
+if (Dữ liệu và quyền hợp lệ?) then (Có)
+  :Ghi thay đổi và nhật ký;
+else (Không)
+  :Hiển thị lỗi kiểm tra;
+endif
+stop
+@enduml
+
+@startuml seq-backup
+actor "Quản trị viên" as Admin
+participant "API quản trị" as API
+database "CSDL Quesy" as DB
+participant "Kho bản sao" as Archive
+database "CSDL diễn tập" as Staging
+Admin -> API : Tạo bản sao
+API -> DB : Đọc ảnh chụp theo giao dịch
+API -> Archive : Lưu bảng dữ liệu, tệp và mã kiểm tra
+API --> Admin : Trả mã bản sao
+Admin -> API : Chọn bản sao để diễn tập
+API -> Archive : Kiểm tra tính toàn vẹn
+API -> Staging : Nạp dữ liệu và đối soát
+API --> Admin : Trả kết quả diễn tập
+@enduml
+
+@startsalt digitize-proposal
+{
+  { [Chọn tệp] | ^Chọn chế độ^ | [Bắt đầu] }
+  {#
+    Tài liệu nguồn | Câu trích xuất
+    Tên tệp và số trang | Tiến độ và trạng thái
+    Xem ảnh hoặc PDF | Sửa nội dung và đáp án
+    Phóng to vùng nghi vấn | Chọn câu để lưu
+  }
+  { Số câu đã chọn | [Lưu câu vào ngân hàng] }
+}
+@endsalt

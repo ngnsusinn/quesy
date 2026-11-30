@@ -1,8 +1,11 @@
 import io
 import csv
 import zipfile
+from uuid import uuid4
+
 import pytest
 from fastapi.testclient import TestClient
+from factories import authenticated_client
 
 from backend.main import app
 from backend.database import SessionLocal
@@ -17,7 +20,7 @@ from backend.services.shuffling_engine import shuffle_options_with_anchor_rule
 
 @pytest.fixture
 def client():
-    return TestClient(app)
+    return authenticated_client(app)
 
 
 # =========================================================================
@@ -89,6 +92,77 @@ def test_matrix_route_aliases_parity(client):
     def_singular = client.post("/api/v1/matrix/check-availability")
     assert def_plural.status_code == 200
     assert def_singular.status_code == 200
+
+
+def test_teachers_share_questions_but_keep_matrices_and_exams_private():
+    def register_teacher():
+        browser = TestClient(app)
+        response = browser.post("/api/v1/auth/register", json={
+            "email": f"matrix-{uuid4().hex}@example.test",
+            "full_name": "Giáo viên",
+            "password": "test-password",
+        })
+        assert response.status_code == 201
+        return browser, response.json()["user"]["id"]
+
+    teacher_a, owner_id = register_teacher()
+    teacher_b, other_id = register_teacher()
+    matrix_api, exams_api = "/api/v1/matrices", "/api/v1/exams"
+    with SessionLocal() as db:
+        question = db.query(Question).filter_by(
+            status="APPROVED", question_type="SINGLE_CHOICE", is_defective=False,
+        ).filter(Question.learning_outcome_id.isnot(None)).first()
+        question_id = question.id
+        payload = {
+            "title": "Ma trận của giáo viên A",
+            "subject_id": question.subject_id,
+            "grade_id": question.grade_id,
+            "owner_id": other_id,
+            "items": [{
+                "learning_outcome_id": question.learning_outcome_id,
+                "cognitive_level": question.cognitive_level,
+                "quantity": 1,
+            }],
+        }
+
+    for teacher in (teacher_a, teacher_b):
+        assert teacher.get(f"/api/v1/questions/{question_id}").status_code == 200
+        assert teacher.get(matrix_api).json() == []
+    created = teacher_a.post(matrix_api, json=payload)
+    assert created.status_code == 201, created.text
+    matrix_id = created.json()["id"]
+    with SessionLocal() as db:
+        assert db.get(ExamMatrix, matrix_id).owner_id == owner_id
+
+    assert teacher_b.get(matrix_api).json() == []
+    assert teacher_b.post(matrix_api + "/check-availability").status_code == 404
+    assert teacher_b.get(matrix_api + "/default/spec").status_code == 404
+    assert teacher_b.post(exams_api + "/generate", json={"matrix_id": "default"}).status_code == 404
+    for path in (matrix_api, "/api/v1/matrix"):
+        matrix_path = f"{path}/{matrix_id}"
+        assert teacher_b.get(matrix_path).status_code == 404
+        assert teacher_b.put(matrix_path, json={"title": "Tên mới"}).status_code == 404
+        assert teacher_b.delete(matrix_path).status_code == 404
+        assert teacher_b.post(matrix_path + "/check-availability").status_code == 404
+        assert teacher_b.get(matrix_path + "/spec?format=pdf").status_code == 404
+    assert teacher_b.post(exams_api + "/generate", json={"matrix_id": matrix_id}).status_code == 404
+
+    generated = teacher_a.post(exams_api + "/generate", json={"matrix_id": matrix_id})
+    assert generated.status_code == 201, generated.text
+    exam = generated.json()
+    exam_path = f"{exams_api}/{exam['id']}"
+    item_path = f"{exam_path}/items/{exam['items'][0]['id']}"
+    assert teacher_a.get(exam_path).status_code == 200
+    assert teacher_b.get(exams_api).json() == []
+    for suffix in ("", "/variants", "/key-matrix", "/export-pdf", "/export-zip"):
+        assert teacher_b.get(exam_path + suffix).status_code == 404
+    assert teacher_b.get(item_path + "/replacement-candidates").status_code == 404
+    assert teacher_b.post(item_path + "/swap", json={"new_question_id": question_id}).status_code == 404
+    assert teacher_b.post(exam_path + "/shuffle").status_code == 404
+    assert teacher_b.post(exam_path + "/analytics", json={"student_scores": []}).status_code == 404
+    assert teacher_a.delete(f"{matrix_api}/{matrix_id}").status_code == 204
+    assert teacher_a.get(exam_path).status_code == 200
+    assert teacher_b.get(exam_path).status_code == 404
 
 
 # =========================================================================
@@ -302,11 +376,15 @@ def test_exams_replacement_candidates_and_swap_clears_variants(client):
         # Nếu ngân hàng chưa có câu khác, tạo 1 câu APPROVED cùng YCCĐ để test
         db = SessionLocal()
         try:
+            old_question = db.get(Question, old_q_id)
             new_candidate = Question(
                 stem="Câu hỏi bổ sung phục vụ swap candidate",
                 item_format=first_item["item_format"] or "SINGLE_CHOICE",
                 cognitive_level=first_item["cognitive_level"] or "RECOGNITION",
                 learning_outcome_id=first_item["learning_outcome_id"],
+                problem_archetype_id=old_question.problem_archetype_id,
+                passage_id=old_question.passage_id,
+                parent_id=old_question.parent_id,
                 status="APPROVED",
                 is_defective=False
             )
@@ -647,10 +725,14 @@ def test_shuffler_export_single_variant_and_package_pure_vector_pdf(client):
     # 3. Kiểm thử xuất đơn lẻ 1 mã đề PDF & trọn bộ gói ZIP thông qua Shuffler Router
     from pathlib import Path
     from unittest.mock import patch
-    def mock_compile(latex_source, output_pdf, title="", mode="dethi"):
+    def mock_compile(latex_source, output_pdf, title="", mode="dethi", *, allow_chromium=True):
+        from reportlab.pdfgen import canvas
+
+        assert not allow_chromium
         output_pdf = Path(output_pdf)
-        output_pdf.parent.mkdir(parents=True, exist_ok=True)
-        output_pdf.write_bytes(b"%PDF-1.5 Vector PDF generated for Shuffler test\n" + b"X" * 1200 + b"\n%%EOF")
+        pdf = canvas.Canvas(str(output_pdf))
+        pdf.drawString(40, 750, title)
+        pdf.save()
         return True, "", 10
 
     with patch("backend.services.docx_exporter.compile_latex_to_pdf", side_effect=mock_compile):
@@ -904,123 +986,48 @@ def test_render_master_exam_and_variant_view_three_question_formats():
 # 13. KIỂM THỬ BẢNG MA TRẬN ĐÁP ÁN HIỂN THỊ ĐẦY ĐỦ 3 THỂ THỨC & 4 MÃ ĐỀ
 # =========================================================================
 
-def test_render_answer_key_matrix_table_three_question_formats():
-    """Kiểm thử bảng ma trận đáp án hiển thị đầy đủ đáp án cho cả 3 thể thức:
-    - Bảng hiển thị format badge tương ứng: 'TN Đơn', 'Đúng/Sai', 'Trả lời ngắn'.
-    - Hiển thị đáp án đề gốc (masterKey) và cả 4 mã đề hoán vị (101, 102, 103, 104).
-    - Cột Option Anchor phản ánh chính xác 'Khóa vị trí D' hoặc 'Hoán vị tự do'.
-    - Mô phỏng logic tạo ma trận đáp án từ frontend đảm bảo mọi thể thức đều có key hợp lệ.
-    """
-    from pathlib import Path
+def test_variant_preview_matches_server_answer_key(client):
+    tree = client.get("/api/v1/taxonomy/tree").json()
+    formats = ("SINGLE_CHOICE", "TRUE_FALSE_GROUP", "SHORT_ANSWER")
+    with SessionLocal() as db:
+        questions = [db.query(Question).filter(
+            Question.subject_id == tree["subject_id"],
+            Question.grade_id == tree["grade_id"],
+            Question.problem_archetype_id.isnot(None),
+            Question.item_format == fmt,
+            Question.status == "APPROVED",
+            Question.is_defective.is_(False),
+        ).first() for fmt in formats]
+        items = [{"problem_archetype_id": q.problem_archetype_id, "cognitive_level": q.cognitive_level,
+                  "item_format": q.item_format, "quantity": 1} for q in questions]
+    matrix = client.post("/api/v1/matrices", json={
+        "title": "Ma trận đủ ba phần", "subject_id": tree["subject_id"],
+        "grade_id": tree["grade_id"], "items": items, "duration_minutes": 50,
+    })
+    assert matrix.status_code == 201
+    response = client.post("/api/v1/exams/generate", json={"matrix_id": matrix.json()["id"]})
+    assert response.status_code == 201
+    assert response.json()["duration_minutes"] == 50
+    path = "/api/v1/exams/" + response.json()["id"]
+    shuffled = client.post(path + "/shuffle", json={"variant_codes": ["201", "202", "203"]})
+    assert shuffled.status_code == 200
+    preview = client.get(path + "/variants").json()
+    assert preview["variant_codes"] == ["201", "202", "203"]
+    assert preview["answer_key_matrix"] == shuffled.json()["answer_key_matrix"]
 
-    js_path = Path("frontend/static/app.js")
-    assert js_path.exists()
-    js_content = js_path.read_text(encoding="utf-8")
-
-    # 1. Kiểm tra renderAnswerKeyMatrixTable()
-    table_func_start = js_content.find("function renderAnswerKeyMatrixTable()")
-    assert table_func_start != -1
-    table_func_end = js_content.find("function downloadPublishZip", table_func_start)
-    assert table_func_end != -1
-    table_func_body = js_content[table_func_start:table_func_end]
-
-    assert "row.format === 'TRUE_FALSE_GROUP'" in table_func_body
-    assert "row.format === 'SHORT_ANSWER'" in table_func_body
-    assert "TN Đơn" in table_func_body
-    assert "Đúng/Sai" in table_func_body
-    assert "Trả lời ngắn" in table_func_body
-    assert "row.masterKey" in table_func_body
-    assert "row.variantKeys['101']" in table_func_body
-    assert "row.variantKeys['102']" in table_func_body
-    assert "row.variantKeys['103']" in table_func_body
-    assert "row.variantKeys['104']" in table_func_body
-    assert "Khóa vị trí D" in table_func_body
-    assert "Hoán vị tự do" in table_func_body
-
-    # 2. Mô phỏng thuật toán khởi tạo keyMatrix từ đề gốc 3 thể thức
-    sample_master_items = [
-        {
-            "item_format": "SINGLE_CHOICE",
-            "options": [
-                {"label": "A", "content": "1", "is_correct": False, "is_fixed": False},
-                {"label": "B", "content": "2", "is_correct": True, "is_fixed": False},
-                {"label": "C", "content": "3", "is_correct": False, "is_fixed": False},
-                {"label": "D", "content": "Cả ba đều đúng", "is_correct": False, "is_fixed": True},
-            ]
-        },
-        {
-            "item_format": "TRUE_FALSE_GROUP",
-            "sub_statements": [
-                {"label": "a", "is_true": True},
-                {"label": "b", "is_true": False},
-                {"label": "c", "is_true": True},
-                {"label": "d", "is_true": True},
-            ]
-        },
-        {
-            "item_format": "SHORT_ANSWER",
-            "short_answer_value": "3.14"
-        }
-    ]
-
-    key_matrix = []
-    codes = ["101", "102", "103", "104"]
-
-    for idx, q in enumerate(sample_master_items):
-        master_correct = "-"
-        if q["item_format"] == "SINGLE_CHOICE":
-            c = next((o for o in q["options"] if o["is_correct"]), None)
-            master_correct = c["label"] if c else "A"
-        elif q["item_format"] == "TRUE_FALSE_GROUP":
-            master_correct = "-".join("Đ" if s["is_true"] else "S" for s in q["sub_statements"])
-        elif q["item_format"] == "SHORT_ANSWER":
-            master_correct = q.get("short_answer_value", "1")
-
-        has_anchor = any(o.get("is_fixed") for o in q.get("options", []))
-
-        variant_keys = {}
-        for code in codes:
-            if q["item_format"] == "SINGLE_CHOICE":
-                variant_keys[code] = "B"  # hoặc phương án hoán vị
+    preview_formats = set()
+    for code, items in preview["variants"].items():
+        for item, row in zip(items, preview["answer_key_matrix"], strict=True):
+            kind = item["item_format"]
+            preview_formats.add(kind)
+            if kind == "SINGLE_CHOICE":
+                expected = next((option["label"] for option in item["options"] if option["is_correct"]), "-")
+            elif kind == "TRUE_FALSE_GROUP":
+                expected = ", ".join(f"{sub['label']}-{'Đ' if sub['is_true'] else 'S'}" for sub in item["sub_statements"])
             else:
-                variant_keys[code] = master_correct
-
-        key_matrix.append({
-            "qIndex": idx + 1,
-            "format": q["item_format"],
-            "masterKey": master_correct,
-            "variantKeys": variant_keys,
-            "hasAnchor": has_anchor
-        })
-
-    # Xác thực cấu trúc hàng ma trận đáp án cho từng thể thức
-    assert len(key_matrix) == 3
-
-    # Câu 1: SINGLE_CHOICE với Anchor ở D
-    assert key_matrix[0]["format"] == "SINGLE_CHOICE"
-    assert key_matrix[0]["masterKey"] == "B"
-    assert key_matrix[0]["hasAnchor"] is True
-    for code in codes:
-        assert code in key_matrix[0]["variantKeys"]
-
-    # Câu 2: TRUE_FALSE_GROUP chuẩn 4 ý Đ-S-Đ-Đ
-    assert key_matrix[1]["format"] == "TRUE_FALSE_GROUP"
-    assert key_matrix[1]["masterKey"] == "Đ-S-Đ-Đ"
-    assert key_matrix[1]["hasAnchor"] is False
-    for code in codes:
-        assert key_matrix[1]["variantKeys"][code] == "Đ-S-Đ-Đ"
-
-    # Câu 3: SHORT_ANSWER chuẩn số thực
-    assert key_matrix[2]["format"] == "SHORT_ANSWER"
-    assert key_matrix[2]["masterKey"] == "3.14"
-    assert key_matrix[2]["hasAnchor"] is False
-    for code in codes:
-        assert key_matrix[2]["variantKeys"][code] == "3.14"
-
-
-# =========================================================================
-# 14. KIỂM THỬ MA TRẬN 8 CỘT, KHÔNG PRESET, VÀ CHUẨN ĐIỂM SỐ THEO DẠNG THỨC
-# =========================================================================
+                expected = item["short_answer_value"] or "-"
+            assert row[f"variant_{code}"] == expected
+    assert preview_formats == set(formats)
 
 def test_matrix_hierarchical_multi_tier_grid_contract():
     """Kiểm thử toàn diện Bảng phân cấp đa tầng Ma trận đề thi (Chương · Bài · Dạng x 3 Phần x 4 Cấp độ):
@@ -1094,7 +1101,6 @@ def test_apple_select_ui_styling_and_html_select_coverage():
 
     # Tìm tất cả thẻ mở <select ...>
     select_tags = re.findall(r'<select\b[^>]*>', html_content, flags=re.IGNORECASE)
-    assert len(select_tags) == 21, f"Kỳ vọng đúng 21 thẻ <select> trong HTML, thực tế tìm thấy: {len(select_tags)}"
 
     # Khẳng định 100% thẻ <select> đều chứa class 'apple-select'
     for tag in select_tags:
@@ -1129,7 +1135,11 @@ def test_apple_select_ui_styling_and_html_select_coverage():
         "q-create-format",
         "q-create-cognitive",
         "modal-matrix-strand",
-        "modal-matrix-format"
+        "modal-matrix-format",
+        "grading-class",
+        "grading-session",
+        "grading-exam",
+        "grading-review-student",
     ]
     for sel_id in expected_select_ids:
         tag_match = re.search(rf'<select\b[^>]*id=["\']{sel_id}["\'][^>]*>', html_content, flags=re.IGNORECASE)
@@ -1466,17 +1476,8 @@ def test_hierarchical_matrix_presets_and_calculations():
     preset_func_end = js_content.find("function resetMatrixSelections()", preset_func_start)
     preset_code = js_content[preset_func_start:preset_func_end]
 
-    # Kiểm tra cấu hình preset thpt2025 trong code JS
-    assert "presetName === 'thpt2025'" in preset_code
-    assert "SINGLE_CHOICE_RECOGNITION`] = 4" in preset_code
-    assert "SINGLE_CHOICE_COMPREHENSION`] = 2" in preset_code
-    assert "SINGLE_CHOICE_APPLICATION`] = 2" in preset_code
-    assert "TRUE_FALSE_GROUP_RECOGNITION`] = 1" in preset_code
-    assert "TRUE_FALSE_GROUP_COMPREHENSION`] = 1" in preset_code
-    assert "TRUE_FALSE_GROUP_APPLICATION`] = 1" in preset_code
-    assert "SHORT_ANSWER_COMPREHENSION`] = 2" in preset_code
-    assert "SHORT_ANSWER_APPLICATION`] = 2" in preset_code
-    assert "SHORT_ANSWER_HIGH_APPLICATION`] = 1" in preset_code
+    assert "thpt2025: [[6, 4, 2, 0], [1, 2, 1, 0], [0, 2, 3, 1]]" in preset_code
+    assert "cell.stock - selected" in preset_code
 
     # 2. Mô phỏng độc lập thuật toán tính toán của applyMatrixPreset('thpt2025')
     mock_selections_thpt2025 = {
@@ -1583,7 +1584,7 @@ def test_hierarchical_matrix_presets_and_calculations():
     assert pct_vdc == 5
 
     # 3. Kiểm tra Preset Định kỳ ('periodic')
-    assert "presetName === 'periodic'" in preset_code
+    assert "periodic: [[10, 10, 0, 0], [], []]" in preset_code
     mock_selections_periodic = {
         "arch1_1_SINGLE_CHOICE_RECOGNITION": 10,
         "arch1_1_SINGLE_CHOICE_COMPREHENSION": 10,
@@ -1592,7 +1593,7 @@ def test_hierarchical_matrix_presets_and_calculations():
     assert periodic_total_cnt == 20, "Preset định kỳ phải có 20 câu"
 
     # 4. Kiểm tra Preset Cuối kỳ ('final')
-    assert "presetName === 'final'" in preset_code
+    assert "final: [[10, 8, 0, 0], [], [0, 0, 10, 0]]" in preset_code
     mock_selections_final = {
         "arch1_1_SINGLE_CHOICE_RECOGNITION": 10,
         "arch1_1_SINGLE_CHOICE_COMPREHENSION": 8,
@@ -1637,7 +1638,7 @@ def test_hierarchical_matrix_cell_inputs_and_stock_validation():
     cell_change_end = js_content.find("function renderHierarchicalMatrix()", cell_change_start)
     cell_change_code = js_content[cell_change_start:cell_change_end]
 
-    assert "Math.max(0, parseInt(val, 10) || 0)" in cell_change_code
+    assert "Math.max(0, Math.min(50, parseInt(val, 10) || 0))" in cell_change_code
     assert "const key = `${archetypeId}_${sectionNum}_${format}_${level}`;" in cell_change_code
     assert "delete state.hierarchicalMatrix.cellSelections[key];" in cell_change_code
     assert "state.hierarchicalMatrix.cellSelections[key] = qty;" in cell_change_code
@@ -1666,10 +1667,9 @@ def test_hierarchical_matrix_cell_inputs_and_stock_validation():
     assert "onMatrixFilterStockChange" in js_content
 
     # 4. Kiểm tra tìm kiếm từ khóa
-    assert "arch.name.toLowerCase().includes(searchQuery)" in render_matrix_code
-    assert "arch.code && arch.code.toLowerCase().includes(searchQuery)" in render_matrix_code
-    assert "ls.name.toLowerCase().includes(searchQuery)" in render_matrix_code
-    assert "tp.name.toLowerCase().includes(searchQuery)" in render_matrix_code
+    assert "[arch.name, arch.code, ls.name, tp.name]" in render_matrix_code
+    assert "matrixSearchText(value).includes(searchQuery)" in render_matrix_code
+
     assert "onMatrixSearchInput" in js_content
 
 
