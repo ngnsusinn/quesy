@@ -22,7 +22,7 @@ from backend.models import (
 from backend.services import admin_backup
 from backend.services.admin_audit import record_admin_event
 from backend.services.admin_settings import DEFAULT, configured_profiles, tectonic_url
-from backend.services.ai_provider_service import AIProviderService
+from backend.services.ai_provider_service import default_ai_provider_service
 from backend.services.auth_service import (
     DEMO_EMAILS, create_access_token, decode_access_token, require_admin, verify_password,
 )
@@ -209,6 +209,10 @@ def list_audit(admin: Admin, db: Database, offset: int = Query(0, ge=0), limit: 
 
 
 def profile_view(service, row):
+    if service == "ai":
+        ai = default_ai_provider_service
+        return {"service": service, "profiles": [DEFAULT], "active": DEFAULT, "editable": False,
+                "provider": ai.provider, "model": ai.model, "configured": ai.is_configured()}
     return {"service": service, "profiles": [DEFAULT, *sorted(configured_profiles(service))],
             "active": row.active_profile if row else DEFAULT, "previous": row.previous_profile if row else DEFAULT,
             "revision": row.revision if row else 0}
@@ -216,7 +220,7 @@ def profile_view(service, row):
 
 @router.get("/services")
 def list_services(admin: Admin, db: Database):
-    return [profile_view(service, db.get(ServiceSelection, service)) for service in ("ai", "tectonic")]
+    return [profile_view("ai", None), profile_view("tectonic", db.get(ServiceSelection, "tectonic"))]
 
 
 def _validate_profile(service, profile):
@@ -226,12 +230,10 @@ def _validate_profile(service, profile):
 
 def check_profile(service, profile):
     if service == "ai":
-        provider = AIProviderService()
-        if profile != DEFAULT:
-            provider.model = configured_profiles(service)[profile]
-        if not provider.is_configured():
+        ai = default_ai_provider_service
+        if not ai.is_configured():
             return False
-        questions, _ = provider.digitize_exam("Câu 1. Kết quả của 2 + 2 là? A. 3 B. 4 C. 5 D. 6. Đáp án: B.")
+        questions, _ = ai.digitize_exam("Câu 1. Kết quả của 2 + 2 là? A. 3 B. 4 C. 5 D. 6. Đáp án: B.")
         return bool(questions)
 
     latex = r"\documentclass{article}\begin{document}Quesy Tectonic test.\end{document}"
@@ -248,7 +250,7 @@ def check_profile(service, profile):
 @router.post("/services/{service}/test")
 def test_profile(service: Service, payload: ProfileRequest, admin: Admin, db: Database):
     _validate_profile(service, payload.profile)
-    row = db.get(ServiceSelection, service)
+    row = db.get(ServiceSelection, service) if service == "tectonic" else None
     revision = row.revision if row else 0
     try:
         succeeded = check_profile(service, payload.profile)
@@ -256,6 +258,8 @@ def test_profile(service: Service, payload: ProfileRequest, admin: Admin, db: Da
         succeeded = False
     if not succeeded:
         raise HTTPException(502, "Thử dịch vụ bằng mẫu thất bại. Cấu hình đang dùng vẫn có hiệu lực.")
+    if service == "ai":
+        return {"ok": True}
     proof = create_access_token({"purpose": "admin.service.test", "admin_id": admin.id,
                                  "service": service, "profile": payload.profile, "revision": revision},
                                 expires_delta=timedelta(minutes=5))
@@ -264,6 +268,8 @@ def test_profile(service: Service, payload: ProfileRequest, admin: Admin, db: Da
 
 @router.put("/services/{service}")
 def activate_profile(service: Service, payload: ProfileActivation, admin: Admin, db: Database):
+    if service == "ai":
+        raise HTTPException(409, "Thay đổi cấu hình AI trong .env của máy chủ.")
     _validate_profile(service, payload.profile)
     proof = decode_access_token(payload.proof) or {}
     if (proof.get("purpose"), proof.get("admin_id"), proof.get("service"), proof.get("profile")) != (

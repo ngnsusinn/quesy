@@ -1,5 +1,4 @@
 from contextvars import ContextVar
-from copy import copy
 import json
 import os
 
@@ -12,8 +11,7 @@ _active_profiles = ContextVar("active_service_profiles", default={})
 
 def configured_profiles(service):
     if service == "ai":
-        models = os.getenv("QUESY_AI_MODELS", "").split(",")
-        return {name: name for raw in models if (name := raw.strip()) and name != DEFAULT}
+        return {}
     try:
         endpoints = json.loads(os.getenv("QUESY_TECTONIC_ENDPOINTS", "{}"))
     except ValueError:
@@ -25,7 +23,8 @@ def configured_profiles(service):
 
 
 def load_service_profiles(db):
-    return {entry.service: entry.active_profile for entry in db.query(ServiceSelection)}
+    entry = db.get(ServiceSelection, "tectonic")
+    return {"tectonic": entry.active_profile} if entry else {}
 
 
 def set_service_profiles(profiles):
@@ -34,16 +33,6 @@ def set_service_profiles(profiles):
 
 def reset_service_profiles(token):
     _active_profiles.reset(token)
-
-
-def selected_ai_service(service):
-    profile = _active_profiles.get().get("ai")
-    model = configured_profiles("ai").get(profile)
-    if model is None or model == service.model:
-        return service
-    selected = copy(service)
-    selected.model = model
-    return selected
 
 
 def tectonic_url(profile=None):

@@ -767,6 +767,7 @@
     '/matrix': 'matrix',
     '/shuffler': 'shuffler',
     '/grading': 'grading',
+    '/wallet': 'wallet',
     '/admin': 'admin',
   };
 
@@ -778,6 +779,7 @@
     matrix: '/matrix',
     shuffler: '/shuffler',
     grading: '/grading',
+    wallet: '/wallet',
     admin: '/admin',
   };
 
@@ -789,6 +791,7 @@
     matrix: 'Quesy — Ma trận Đề thi 2D',
     shuffler: 'Quesy — Sinh đề & Trộn đề (Vector PDF)',
     grading: 'Quesy — Chấm thi',
+    wallet: 'Quesy — Ví và nạp tiền',
     admin: 'Quesy — Quản trị',
   };
 
@@ -802,6 +805,7 @@
     if (!auth.user) return;
     if (!tabId || (tabId === 'admin' && auth.user.role !== 'ADMIN')) tabId = 'dashboard';
     if (state.currentTab === 'grading' && tabId !== 'grading') window.grading?.close();
+    if (state.currentTab === 'wallet' && tabId !== 'wallet') window.quesyWallet?.close();
     state.currentTab = tabId;
 
     // Update Browser URL with History API
@@ -882,6 +886,8 @@
       loadMasterExamsAndMatricesForShuffler();
     } else if (tabId === 'grading') {
       window.grading?.open();
+    } else if (tabId === 'wallet') {
+      window.quesyWallet?.open();
     } else if (tabId === 'admin') {
       window.quesyAdmin?.open();
     }
@@ -7930,7 +7936,9 @@ $y = -(x-2)^2 + 1 \\le 1$. Đạt được khi $x = 2$.
             this.showPendingDiffs(diffs);
           }
         } else {
-          this.chatHistory.push({ role: 'assistant', content: 'Không thể kết nối với máy chủ AI.' + restoreImages() });
+          const error = await res.json().catch(() => ({}));
+          const message = typeof error.detail === 'string' ? error.detail : 'Không thể kết nối với máy chủ AI.';
+          this.chatHistory.push({ role: 'assistant', content: message + restoreImages() });
           this.archiveCurrentSession();
           this.renderChatMessages();
         }

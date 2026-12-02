@@ -2,7 +2,6 @@ import re
 import math
 import hashlib
 import json
-import os
 from collections import Counter
 from typing import Optional, Tuple, Dict, Any, List, Union
 
@@ -12,12 +11,6 @@ try:
     HAS_SQLALCHEMY = True
 except ImportError:
     HAS_SQLALCHEMY = False
-
-try:
-    import httpx
-    HAS_HTTPX = True
-except ImportError:
-    HAS_HTTPX = False
 
 # Action verbs mapped from Circular 32/2018/TT-BGDĐT
 RECOGNITION_KEYWORDS = [
@@ -344,21 +337,7 @@ def cosine_similarity(vec1: List[float], vec2: List[float]) -> float:
 
 
 def generate_embedding(text: str, dimension: int = 1536) -> List[float]:
-    """Generates a 1536-dimensional normalized vector embedding for question text."""
-    api_key = os.environ.get("OPENAI_API_KEY")
-    if api_key and HAS_HTTPX:
-        try:
-            with httpx.Client(timeout=5.0) as client:
-                resp = client.post(
-                    "https://api.openai.com/v1/embeddings",
-                    headers={"Authorization": f"Bearer {api_key}"},
-                    json={"input": text, "model": "text-embedding-3-small"}
-                )
-                if resp.status_code == 200:
-                    return resp.json()["data"][0]["embedding"]
-        except Exception:
-            pass
-
+    """Build a normalized vector from local text and math features."""
     vec = [0.0] * dimension
     if not text:
         return vec

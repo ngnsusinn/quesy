@@ -25,7 +25,6 @@ from backend.services.ai_parser import process_digitize_job, process_digitize_jo
 from backend.services.tagging_service import suggest_auto_tagging
 from backend.services.latex_converter import extract_and_convert_docx_content
 from backend.services.ai_provider_service import default_ai_provider_service
-from backend.services.admin_settings import selected_ai_service
 from backend.services.auth_service import get_current_active_user
 from backend.services.downloads import generated_download
 from backend.services.hosted_jobs import dispatch_job, hosted_upload_key
@@ -460,7 +459,7 @@ def get_job_status(job_id: str, db: Session = Depends(get_db),
     mode = job.pipeline_mode or prog.get("pipeline_mode", "standard")
     provenance = extracted_list[0] if extracted_list and isinstance(extracted_list[0], dict) else {}
     mode = provenance.get("_pipeline_mode", mode)
-    active_ai = selected_ai_service(default_ai_provider_service)
+    active_ai = default_ai_provider_service
     provider = provenance.get("_ai_provider")
     if not provider:
         provider = active_ai.provider if mode != "local" and active_ai.is_configured() else "local_fallback"

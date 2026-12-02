@@ -15,7 +15,8 @@ from backend.config import SERVERLESS, STORAGE_DIR
 from backend.database import init_db, SessionLocal, get_db
 from backend.models import User
 from backend.seed_data import seed_database
-from backend.routers import taxonomy, questions, digitize, matrix, exams, composer, auth, grading, admin
+from backend.routers import taxonomy, questions, digitize, matrix, exams, composer, auth, grading, admin, wallet
+from backend.services.ai_billing import bill_ai_for
 from backend.services.auth_service import get_current_active_user
 from backend.services.hosted_jobs import router as jobs_router
 from backend.services.object_storage import IMAGE_TYPES, object_store, router as uploads_router
@@ -100,14 +101,22 @@ async def use_service_profiles(db: Session = Depends(get_db)):
         reset_service_profiles(token)
 
 
+async def use_billing_account(user: User = Depends(get_current_active_user)):
+    with bill_ai_for(user.id):
+        yield
+
+
 session_required = [Depends(get_current_active_user)]
 service_required = [*session_required, Depends(use_service_profiles)]
-for router in (taxonomy.router, questions.router, matrix.router, matrix.router_singular, grading.router):
+for router in (taxonomy.router, matrix.router, matrix.router_singular, grading.router):
     app.include_router(router, dependencies=session_required)
-for router in (composer.router, digitize.router, exams.router):
+for router in (digitize.router, exams.router):
     app.include_router(router, dependencies=service_required)
+app.include_router(questions.router, dependencies=[Depends(use_billing_account)])
+app.include_router(composer.router, dependencies=[Depends(use_billing_account), Depends(use_service_profiles)])
 app.include_router(auth.router)
 app.include_router(admin.router)
+app.include_router(wallet.router)
 app.include_router(uploads_router)
 app.include_router(jobs_router)
 
@@ -219,6 +228,7 @@ def get_service_worker():
 @app.get("/shuffler", tags=["Frontend"])
 @app.get("/grading", tags=["Frontend"])
 @app.get("/admin", tags=["Frontend"])
+@app.get("/wallet", tags=["Frontend"])
 def root():
     index_file = BASE_DIR / "frontend" / "index.html"
     if index_file.exists():

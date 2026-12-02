@@ -44,7 +44,8 @@ from backend.services.composer_service import (
     normalize_false_statement_markers,
 )
 from backend.services.ai_provider_service import default_ai_provider_service
-from backend.services.admin_settings import selected_ai_service
+from backend.services.ai_billing import BillingError
+from backend.services.ai_client import AIProviderError, ai_is_configured, generate_reply
 from backend.services.latex_converter import normalize_variation_tables
 
 logger = logging.getLogger("quesy.composer")
@@ -1899,16 +1900,6 @@ def extract_diff_from_text(reply_text: str, current_latex: Optional[str], user_m
     return diffs[0] if diffs else None
 
 
-def read_copilot_reply(data: dict) -> Tuple[str, str]:
-    if data.get("choices"):
-        choice = data["choices"][0]
-        return choice.get("message", {}).get("content") or "", choice.get("finish_reason") or ""
-    candidate = (data.get("candidates") or [{}])[0]
-    parts = candidate.get("content", {}).get("parts", [])
-    reply = "".join(part.get("text", "") for part in parts if not part.get("thought"))
-    return reply, candidate.get("finishReason") or ""
-
-
 def image_exam_response(reply: str, finish_reason: str, *, allow_title_only: bool = False) -> ChatResponse:
     if finish_reason.lower() in {"length", "max_tokens"}:
         return ChatResponse(reply="Gemini hoặc nhà cung cấp AI đã dừng giữa đề vì giới hạn đầu ra. Hãy chia ảnh thành các nhóm nhỏ hơn hoặc tăng giới hạn đầu ra rồi thử lại.")
@@ -1973,9 +1964,7 @@ def image_failure(reason: str, page: Optional[int] = None) -> ChatResponse:
 def process_copilot_images(
     req: ChatRequest,
     *,
-    endpoint: str,
-    headers: dict,
-    model: str,
+    service,
     messages: list,
     timeout: float,
     image_exam: bool,
@@ -1994,23 +1983,21 @@ def process_copilot_images(
             if cancelled() or remaining <= 0:
                 raise ImageProviderError("timeout")
             try:
-                response = client.post(
-                    endpoint, headers=headers,
-                    json={"model": model, "messages": payload_messages, "temperature": 0.2},
+                reply, finish = generate_reply(
+                    client, service, payload_messages,
                     timeout=Timeout(remaining, connect=min(10, remaining)),
                 )
             except TimeoutException as error:
                 raise ImageProviderError("timeout") from error
             except (NetworkError, RemoteProtocolError) as error:
                 raise ImageProviderError("temporary") from error
-            if response.status_code != 200:
-                logger.warning("Image copilot provider returned HTTP %s", response.status_code)
+            except AIProviderError as error:
+                logger.warning("Image copilot provider returned HTTP %s", error.status_code)
                 reason = {
                     408: "timeout", 413: "too_large", 429: "busy", 500: "temporary",
                     502: "temporary", 503: "temporary", 504: "timeout", 522: "timeout", 524: "timeout",
-                }.get(response.status_code, "provider")
-                raise ImageProviderError(reason)
-            reply, finish = read_copilot_reply(response.json())
+                }.get(error.status_code, "provider")
+                raise ImageProviderError(reason) from error
             if finish.lower() in {"length", "max_tokens"}:
                 raise ImageProviderError("truncated")
             if not isinstance(reply, str) or not reply.strip():
@@ -2148,6 +2135,8 @@ async def stream_copilot_images(req: ChatRequest):
     async def produce():
         try:
             result = await run_in_threadpool(build_copilot_response, req, report, cancelled.is_set)
+        except BillingError as error:
+            result = ChatResponse(reply=str(error), image_processing_failed=True)
         except Exception:
             logger.exception("Image copilot stream failed")
             result = image_failure("provider")
@@ -2174,7 +2163,10 @@ def composer_chat_endpoint(req: ChatRequest, request: Request):
     if req.images and IMAGE_CHAT_STREAM in request.headers.get("accept", ""):
         return StreamingResponse(stream_copilot_images(req), media_type=IMAGE_CHAT_STREAM,
                                  headers={"X-Accel-Buffering": "no"})
-    return build_copilot_response(req)
+    try:
+        return build_copilot_response(req)
+    except BillingError as error:
+        raise HTTPException(error.status_code, str(error)) from error
 
 
 def build_copilot_response(
@@ -2337,12 +2329,8 @@ def build_copilot_response(
         # Mặc định giải đáp thông tin quy chế & sư phạm
         return generate_regulations_qa_response()
 
-    active_ai = selected_ai_service(default_ai_provider_service)
-    has_active_ai_provider = bool(
-        active_ai and
-        getattr(active_ai, "api_key", None) and
-        str(active_ai.api_key).strip()
-    )
+    active_ai = default_ai_provider_service
+    has_active_ai_provider = ai_is_configured(active_ai)
 
     if not has_active_ai_provider and not req.images:
         # ================= 2. KIỂM TRA LỖI BIÊN DỊCH NẾU CÓ (OFFLINE) =================
@@ -2524,59 +2512,29 @@ Lời giải chi tiết trả lời ngắn.
             suggested_latex=s3_snippet
         )
 
-    # Attempt to query configured AI provider
     try:
         if has_active_ai_provider:
-            # We can use the configured provider
-            provider = active_ai.provider
-            model = active_ai.model or ("gemini-3.8-flash-high" if provider == "custom" else "gpt-4o")
-            base_url = (active_ai.base_url or ("http://armbian:8317/v1" if provider == "custom" else "")).strip()
-            api_key = active_ai.api_key
+            timeout = float(active_ai.timeout)
+            messages: List[Any] = [{"role": "system", "content": system_prompt}]
+            if req.history and not image_exam:
+                messages.extend({"role": turn.role, "content": turn.content}
+                                for turn in req.history[-4:] if turn.role in {"user", "assistant"})
+            if req.images:
+                content = [{"type": "text", "text": prompt}]
+                content.extend({"type": "image_url", "image_url": {"url": url}} for url in req.images)
+                messages.append({"role": "user", "content": content})
+                return process_copilot_images(
+                    req, service=active_ai, messages=messages, timeout=timeout,
+                    image_exam=image_exam, report=report, cancelled=cancelled,
+                )
+            messages.append({"role": "user", "content": prompt})
+            with httpx.Client(timeout=timeout) as client:
+                reply_text, _ = generate_reply(client, active_ai, messages)
+            if reply_text.strip():
+                return copilot_chat_response(req, reply_text)
 
-            # Normalize base_url: if armbian or missing /v1, ensure /v1 is appended
-            clean_base = base_url.rstrip('/')
-            if clean_base:
-                if not clean_base.endswith('/v1') and ('8317' in clean_base or not clean_base.endswith('/openai')):
-                    clean_base = f"{clean_base}/v1"
-
-            if provider in ("openai", "openrouter", "custom", "gemini"):
-                if clean_base:
-                    endpoint = f"{clean_base}/chat/completions"
-                elif provider == "gemini":
-                    endpoint = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
-                else:
-                    endpoint = "https://api.openai.com/v1/chat/completions"
-
-                headers = {
-                    "Authorization": f"Bearer {api_key}",
-                    "Content-Type": "application/json"
-                }
-                messages: List[Any] = [{"role": "system", "content": system_prompt}]
-                if req.history and not image_exam:
-                    for h in req.history[-4:]:
-                        messages.append({"role": h.role, "content": h.content})
-                user_content = [{"type": "text", "text": prompt}]
-                if req.images:
-                    for img_url in req.images:
-                        user_content.append({"type": "image_url", "image_url": {"url": img_url}})
-                    messages.append({"role": "user", "content": user_content})
-                else:
-                    messages.append({"role": "user", "content": prompt})
-
-                ai_timeout = max(60.0, float(getattr(active_ai, "timeout", 60.0) or 60.0))
-                if req.images:
-                    return process_copilot_images(
-                        req, endpoint=endpoint, headers=headers, model=model, messages=messages,
-                        timeout=ai_timeout, image_exam=image_exam, report=report, cancelled=cancelled,
-                    )
-                with httpx.Client(timeout=ai_timeout) as client:
-                    resp = client.post(endpoint, headers=headers, json={"model": model, "messages": messages, "temperature": 0.4})
-                    if resp.status_code == 200:
-                        reply_text, _ = read_copilot_reply(resp.json())
-                        if reply_text.strip():
-                            return copilot_chat_response(req, reply_text)
-                    logger.warning("Copilot provider returned HTTP %s", resp.status_code)
-
+    except BillingError:
+        raise
     except TimeoutException:
         logger.warning("Copilot provider timed out")
     except Exception as error:

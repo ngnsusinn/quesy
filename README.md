@@ -169,12 +169,18 @@ Distributed under the MIT License. Developed and maintained by [@ngnsusinn](http
 trị viên và lý do. Phiên cũ của tài khoản được vô hiệu hóa. Trang này cũng cho
 phép thêm mục danh mục, xem số tham chiếu và đổi nhãn của một mục.
 
-Cấu hình dịch vụ **Mặc định** lấy từ môi trường đang chạy. Để cung cấp thêm lựa
-chọn, đặt `QUESY_AI_MODELS` thành danh sách tên mô hình phân cách bằng dấu phẩy
-và `QUESY_TECTONIC_ENDPOINTS` thành đối tượng JSON ánh xạ tên sang URL biên dịch.
-Các mô hình dùng cùng nhà cung cấp và khóa AI của môi trường. Chọn cấu hình,
-thử bằng mẫu, rồi kích hoạt. Muốn quay về cấu hình liền trước, chọn lại cấu
-hình đó và thử trước khi kích hoạt.
+Với tài khoản đã có, có thể cấp quyền từ máy có kết nối đến MongoDB của Quesy
+bằng `python -m scripts.grant_admin <email>`. Tài khoản đăng nhập lại để dùng vai trò mới.
+Mục **Tài khoản và quyền truy cập → Xem ví** hiển thị số dư và các giao dịch của tài khoản.
+
+Copilot, số hóa đề, dựng hình và mục **Thử kết nối** dùng chung `AI_PROVIDER`,
+`AI_MODEL`, `AI_API_KEY` và `AI_BASE_URL` từ `.env` hoặc biến môi trường triển khai.
+Khởi động lại ứng dụng sau khi đổi cấu hình. Nếu bỏ trống `AI_BASE_URL`, các provider
+chính thức dùng URL chuẩn của dịch vụ tương ứng. Với `AI_PROVIDER=custom`, nhập URL gốc của API tương thích OpenAI.
+Tagging và kiểm tra trùng văn bản chạy cục bộ.
+
+Với Tectonic, `QUESY_TECTONIC_ENDPOINTS` khai báo các cấu hình bổ sung dưới dạng đối tượng
+JSON ánh xạ tên sang URL biên dịch. Chọn cấu hình, thử bằng mẫu rồi kích hoạt trong trang quản trị.
 
 Trang quản trị hiển thị trạng thái tác vụ số hóa và nhật ký thay đổi. Bản sao
 gồm các bảng của ứng dụng và tệp trong `storage/assets`, `storage/uploads`.
@@ -182,3 +188,30 @@ gồm các bảng của ứng dụng và tệp trong `storage/assets`, `storage/
 này như dữ liệu sản xuất. Diễn tập kiểm tra SHA-256 và khôi phục bảng dữ liệu
 vào SQLite tạm để đối chiếu số dòng và khóa ngoại. Tệp đính kèm được phục hồi
 vào thư mục tạm trong cùng lượt diễn tập.
+
+## Ví SePay và phí AI
+
+1. Liên kết tài khoản nhận tiền trong SePay. Đặt `SEPAY_BANK` theo mã ngân hàng VietQR,
+   `SEPAY_ACCOUNT_NUMBER` theo số tài khoản nhận tiền trong webhook và `SEPAY_WEBHOOK_SECRET`
+   theo khóa HMAC-SHA256. Nếu nhận qua tài khoản ảo chính thức, đặt thêm `SEPAY_VIRTUAL_ACCOUNT`
+   theo `subAccount` trong webhook. Giữ số `0` ở đầu số tài khoản nếu có.
+   [Tạo QR thanh toán](https://developer.sepay.vn/vi/sepay-webhooks/tao-qr-va-form-thanh-toan)
+2. Tạo webhook gửi giao dịch **tiền vào** của tài khoản đã chọn đến URL HTTPS công khai
+   có đường dẫn `/api/v1/wallet/sepay/webhook`. Nếu dùng bộ lọc mã thanh toán, chọn tiền tố `QSY`,
+   đặt hậu tố **số và chữ** dài đúng 20 ký tự. Quesy chấp nhận mã từ nội dung chuyển khoản
+   hoặc trường `code`. Hệ thống đối chiếu số tài khoản và số tiền, sau đó cộng vào ví một lần.
+   [Xác thực webhook](https://developer.sepay.vn/vi/sepay-webhooks/xac-thuc) · [Cấu hình mã thanh toán](https://developer.sepay.vn/vi/sepay-webhooks/cau-hinh-ma-thanh-toan)
+3. `QUESY_AI_VND_PER_MILLION` là đơn giá áp dụng cho mỗi triệu token sử dụng, mặc định
+   250.000 ₫ cho cấu hình Gemini 3.8 Flash Standard. Đặt `QUESY_AI_BILLING_ENABLED=true` khi sẵn sàng
+   thu phí. Triển khai serverless cần chạy lại `python -m scripts.prepare_vercel` để khởi tạo chỉ mục ví.
+   [Bảng giá Gemini Developer API](https://aistudio.google.com/docs/pricing#gemini-3.8-flash)
+4. Trong Quesy, mở **Ví và nạp tiền**. Mỗi yêu cầu nạp từ 10.000 đến 50.000.000 ₫.
+   Chuyển đúng số tiền và nội dung trên QR. SePay xác nhận
+   giao dịch qua webhook và Quesy cập nhật số dư. Khi giao dịch sai thông tin, yêu cầu trong
+   Quesy vẫn chờ và quản trị viên có thể tra theo mã giao dịch trong nhật ký SePay.
+
+Tiền trừ bằng `tổng token × đơn giá / 1.000.000` VND.
+Lịch sử hiển thị tổng token và số tiền đã trừ của mỗi lượt gọi nhà cung cấp.
+Các bước cục bộ và thử cấu hình AI trong trang quản trị không trừ ví người dùng. Một lượt bắt đầu khi
+ví còn số dư dương có thể làm số dư âm vì lượng token đầu ra chỉ có sau khi chạy.
+Lần nạp tiếp theo bù phần âm và các lượt AI trực tuyến mới cần số dư dương.

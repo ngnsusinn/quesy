@@ -17,7 +17,7 @@ from backend.services.latex_converter import (
 from backend.services.crop_service import CropService, default_crop_service
 from backend.services.tagging_service import auto_tag_question
 from backend.services.ai_provider_service import default_ai_provider_service
-from backend.services.admin_settings import selected_ai_service
+from backend.services.ai_billing import BillingError, bill_ai_for
 from backend.services.local_ocr import recognize_image, recognize_png
 
 try:
@@ -704,7 +704,7 @@ def process_digitize_job(
         logger.error("Database models not available for process_digitize_job")
         return
 
-    active_ai = selected_ai_service(default_ai_provider_service)
+    active_ai = default_ai_provider_service
     db: Session = SessionLocal()
     job = None
     try:
@@ -797,15 +797,18 @@ def process_digitize_job(
                 doc_text = p.read_text(encoding="utf-8", errors="ignore")
 
             try:
-                questions, avg_confidence = active_ai.digitize_exam(
-                    document_text=doc_text,
-                    image_paths=image_paths,
-                    pdf_path=pdf_path,
-                    filename=job.filename
-                )
+                with bill_ai_for(job.owner_id or ""):
+                    questions, avg_confidence = active_ai.digitize_exam(
+                        document_text=doc_text,
+                        image_paths=image_paths,
+                        pdf_path=pdf_path,
+                        filename=job.filename,
+                    )
                 used_cloud = bool(questions)
                 if not used_cloud:
                     questions, avg_confidence = parse(file_path, job.filename)
+            except BillingError:
+                raise
             except Exception as ai_err:
                 logger.error(f"Online AI Provider execution error: {ai_err}. Falling back to high-fidelity local parser.")
                 questions, avg_confidence = parse(file_path, job.filename)
@@ -834,7 +837,7 @@ def process_digitize_job(
     except Exception as e:
         logger.exception(f"Error processing job {job_id}: {str(e)}")
         if hosted:
-            if isinstance(e, ValueError):
+            if isinstance(e, (ValueError, BillingError)):
                 hosted.fail(str(e))
             else:
                 raise
@@ -862,7 +865,7 @@ def process_digitize_job_2pass(job_id: str, *, hosted: "HostedJobFiles | None" =
     from backend.services.layout_segmenter import detect_and_crop_regions
     from backend.routers.digitize import set_job_progress
 
-    active_ai = selected_ai_service(default_ai_provider_service)
+    active_ai = default_ai_provider_service
     db: Session = SessionLocal()
     job = None
     try:
@@ -931,12 +934,15 @@ def process_digitize_job_2pass(job_id: str, *, hosted: "HostedJobFiles | None" =
             logger.info(f"Executing 2-Pass AI Digitization ({active_ai.provider.upper()}) for job {job_id}")
             report(85, f"AI Pass 2: Đang dựng mã TikZ/Array song song cho {len(all_figures)} hình...")
             try:
-                questions, avg_confidence = active_ai.digitize_exam_2pass(
-                    annotated_page_images=enhanced_pages,
-                    detected_figures=all_figures,
-                    filename=job.filename,
-                )
+                with bill_ai_for(job.owner_id or ""):
+                    questions, avg_confidence = active_ai.digitize_exam_2pass(
+                        annotated_page_images=enhanced_pages,
+                        detected_figures=all_figures,
+                        filename=job.filename,
+                    )
                 used_cloud = bool(questions)
+            except BillingError:
+                raise
             except Exception:
                 logger.exception("2-Pass AI failed, trying local extraction")
         if not used_cloud:
@@ -966,7 +972,7 @@ def process_digitize_job_2pass(job_id: str, *, hosted: "HostedJobFiles | None" =
     except Exception as e:
         logger.exception(f"Error in process_digitize_job_2pass ({job_id}): {e}")
         if hosted:
-            if isinstance(e, ValueError):
+            if isinstance(e, (ValueError, BillingError)):
                 hosted.fail(str(e))
             else:
                 raise

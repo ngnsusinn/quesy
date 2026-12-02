@@ -4,13 +4,12 @@ Supports OpenAI, Google Gemini, Anthropic Claude, OpenRouter, and OpenAI-compati
 Conforms to MoET Circular 32/2018/TT-BGDĐT and Decision 764/QĐ-BGDĐT (format 2025).
 """
 
-import os
-import io
 import re
 import json
 import base64
 import logging
 import mimetypes
+from contextvars import ContextVar, copy_context
 from html import escape
 from pathlib import Path
 from typing import List, Dict, Any, Optional, Tuple, Union
@@ -18,10 +17,13 @@ from typing import List, Dict, Any, Optional, Tuple, Union
 import httpx
 
 from backend.config import settings
+from backend.services.ai_billing import BillingError
+from backend.services.ai_client import ai_is_configured, generate_reply
 from backend.services.latex_converter import sanitize_latex, repair_math_delimiters
 from backend.services.tagging_service import auto_tag_question
 
 logger = logging.getLogger("quesy.ai_provider")
+_digitize_prompt = ContextVar("digitize_prompt", default=None)
 
 SYSTEM_PROMPT = r"""Bạn là Chuyên gia Khảo thí và Số hóa Đề thi hàng đầu Việt Nam theo chuẩn Chương trình GDPT 2018 (Thông tư 32/2018/TT-BGDĐT) và Cấu trúc đề thi mới của Bộ GD&ĐT (Quyết định 764/QĐ-BGDĐT định dạng 2025).
 
@@ -158,38 +160,6 @@ Nhiệm vụ của bạn là quan sát kỹ bức ảnh được cung cấp (ch�
 Chỉ trả về duy nhất khối mã LaTeX/TikZ (hoặc bọc trong ```latex ... ```), không kèm lời giải thích rườm rà."""
 
 
-def detect_provider() -> str:
-    """Detects active AI provider based on settings and environment keys."""
-    if settings.AI_PROVIDER:
-        return settings.AI_PROVIDER.lower()
-
-    key = settings.AI_API_KEY or ""
-    if key.startswith("AIza") or os.getenv("GEMINI_API_KEY"):
-        return "gemini"
-    if key.startswith("sk-ant") or os.getenv("ANTHROPIC_API_KEY"):
-        return "anthropic"
-    if key.startswith("sk-or") or os.getenv("OPENROUTER_API_KEY"):
-        return "openrouter"
-    if settings.AI_BASE_URL:
-        return "custom"
-    return "custom" if "8317" in (settings.AI_BASE_URL or "") else "openai"
-
-
-def get_default_model(provider: str) -> str:
-    """Returns sensible default model name for provider if not explicitly configured."""
-    if settings.AI_MODEL:
-        return settings.AI_MODEL
-
-    model_defaults = {
-        "gemini": "gemini-1.5-flash",
-        "anthropic": "claude-3-5-sonnet-20241022",
-        "openrouter": "google/gemini-2.0-flash-exp:free",
-        "openai": "gpt-4o",
-        "custom": "gemini-3.8-flash-high",
-    }
-    return model_defaults.get(provider, "gemini-3.8-flash-high" if provider == "custom" else "gpt-4o")
-
-
 def file_to_base64_data_url(file_path: Union[str, Path]) -> Tuple[str, str]:
     """Reads a file and returns its mime type and raw base64 string."""
     p = Path(file_path)
@@ -208,6 +178,11 @@ def file_to_base64_data_url(file_path: Union[str, Path]) -> Tuple[str, str]:
     data = p.read_bytes()
     b64 = base64.b64encode(data).decode("utf-8")
     return mime, b64
+
+
+def _image_part(path):
+    mime, data = file_to_base64_data_url(path)
+    return {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{data}"}}
 
 
 def repair_llm_json(s: str) -> str:
@@ -309,230 +284,40 @@ class AIProviderService:
     """Service to send exam documents (text, images, PDFs) to external AI LLM providers."""
 
     def __init__(self):
-        self.provider = detect_provider()
+        self.provider = settings.AI_PROVIDER
         self.api_key = settings.AI_API_KEY
-        self.model = get_default_model(self.provider)
+        self.model = settings.AI_MODEL
         self.base_url = settings.AI_BASE_URL
-        self.timeout = getattr(settings, "AI_TIMEOUT", 180.0)
+        self.timeout = settings.AI_TIMEOUT
 
     def is_configured(self) -> bool:
-        """Returns True if an external AI API key is configured."""
-        return bool(self.api_key and self.api_key.strip())
+        return ai_is_configured(self)
 
     def digitize_exam(
         self,
         document_text: str = "",
         image_paths: Optional[List[Union[str, Path]]] = None,
         pdf_path: Optional[Union[str, Path]] = None,
-        filename: Optional[str] = None
+        filename: Optional[str] = None,
     ) -> Tuple[List[Dict[str, Any]], float]:
-        """
-        Sends the exam content to the configured AI Provider and returns structured questions.
-        """
+        """Send an exam to the configured provider and parse the returned questions."""
         if not self.is_configured():
-            raise ValueError(
-                "Chưa cấu hình API Key trong file .env (AI_API_KEY, GEMINI_API_KEY, hoặc OPENAI_API_KEY). "
-                "Vui lòng thêm API Key vào file .env để kích hoạt AI bóc tách trực tuyến!"
-            )
+            raise ValueError("Chưa cấu hình API Key, nhà cung cấp hoặc model AI trong .env.")
 
-        logger.info(
-            f"Dispatching exam digitization to AI Provider: {self.provider.upper()} | Model: {self.model} | File: {filename or 'unknown'}"
-        )
-
-        image_paths = image_paths or []
-
-        if self.provider == "gemini":
-            return self._call_gemini(document_text, image_paths, pdf_path)
-        elif self.provider == "anthropic":
-            return self._call_anthropic(document_text, image_paths, pdf_path)
-        elif self.provider == "openrouter":
-            return self._call_openai_compatible(
-                document_text,
-                image_paths,
-                pdf_path,
-                base_url=self.base_url or "https://openrouter.ai/api/v1",
-                extra_headers={"HTTP-Referer": "http://localhost:8000", "X-Title": "Quesy Exam Manager"}
-            )
-        else:
-            # Default to OpenAI or custom compatible endpoint
-            base = self.base_url or "https://api.openai.com/v1"
-            return self._call_openai_compatible(document_text, image_paths, pdf_path, base_url=base)
-
-    def _call_openai_compatible(
-        self,
-        text: str,
-        image_paths: List[Union[str, Path]],
-        pdf_path: Optional[Union[str, Path]],
-        base_url: str,
-        extra_headers: Optional[Dict[str, str]] = None
-    ) -> Tuple[List[Dict[str, Any]], float]:
-        """Calls OpenAI or OpenRouter or custom OpenAI-compatible API."""
-        endpoint = f"{base_url.rstrip('/')}/chat/completions"
-        headers = {
-            "Authorization": f"Bearer {self.api_key}",
-            "Content-Type": "application/json",
-        }
-        if extra_headers:
-            headers.update(extra_headers)
-
-        user_content: List[Dict[str, Any]] = []
-
-        prompt_text = "Dưới đây là nội dung đề thi cần số hóa theo chuẩn Thông tư 32 và QĐ 764:\n\n"
-        if text.strip():
-            prompt_text += text.strip() + "\n\n"
-        prompt_text += "Hãy phân tích đề thi và trả về định dạng JSON đúng theo schema đã hướng dẫn."
-
-        user_content.append({"type": "text", "text": prompt_text})
-
-        # Add images if available
-        for img_p in image_paths:
-            p = Path(img_p)
-            if p.exists():
-                mime, b64 = file_to_base64_data_url(p)
-                user_content.append({
-                    "type": "image_url",
-                    "image_url": {"url": f"data:{mime};base64,{b64}"}
-                })
-
-        payload: Dict[str, Any] = {
-            "model": self.model,
-            "messages": [
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": user_content if len(user_content) > 1 else prompt_text}
-            ],
-            "temperature": settings.AI_TEMPERATURE,
-            "max_tokens": settings.AI_MAX_TOKENS,
-        }
-
-        # Request JSON output where supported
-        if "gpt" in self.model.lower() or "json" in self.model.lower():
-            payload["response_format"] = {"type": "json_object"}
-
+        logger.info("Sending exam %s to %s (%s)", filename or "unknown", self.provider, self.model)
+        prompt = f"Nội dung đề thi cần số hóa:\n{document_text.strip()}\nTrả về dữ liệu JSON theo định dạng đã hướng dẫn."
+        content = [{"type": "text", "text": prompt}]
+        if pdf_path and self.provider in {"gemini", "anthropic"} and Path(pdf_path).is_file():
+            _, data = file_to_base64_data_url(pdf_path)
+            content.append({"type": "file", "file": {"file_data": f"data:application/pdf;base64,{data}"}})
+        content.extend(_image_part(path) for path in image_paths or [] if Path(path).is_file())
+        messages = [
+            {"role": "system", "content": _digitize_prompt.get() or SYSTEM_PROMPT},
+            {"role": "user", "content": content if len(content) > 1 else prompt},
+        ]
         with httpx.Client(timeout=self.timeout) as client:
-            resp = client.post(endpoint, headers=headers, json=payload)
-            if resp.status_code != 200:
-                raise RuntimeError(f"AI API error (HTTP {resp.status_code}): {resp.text}")
-
-            result = resp.json()
-            raw_reply = result["choices"][0]["message"]["content"]
-            return self._parse_json_result(raw_reply)
-
-    def _call_gemini(
-        self,
-        text: str,
-        image_paths: List[Union[str, Path]],
-        pdf_path: Optional[Union[str, Path]]
-    ) -> Tuple[List[Dict[str, Any]], float]:
-        """Calls Google Gemini generateContent API (supports native PDF and images)."""
-        model_name = self.model or "gemini-1.5-flash"
-        endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={self.api_key}"
-
-        parts: List[Dict[str, Any]] = []
-
-        # If PDF exists, Gemini can ingest PDF natively
-        if pdf_path and Path(pdf_path).exists():
-            mime, b64 = file_to_base64_data_url(pdf_path)
-            parts.append({
-                "inline_data": {
-                    "mime_type": "application/pdf",
-                    "data": b64
-                }
-            })
-
-        # Add any extracted images
-        for img_p in image_paths:
-            p = Path(img_p)
-            if p.exists():
-                mime, b64 = file_to_base64_data_url(p)
-                parts.append({
-                    "inline_data": {
-                        "mime_type": mime,
-                        "data": b64
-                    }
-                })
-
-        prompt_instruction = f"{SYSTEM_PROMPT}\n\nNỘI DUNG ĐỀ THI:\n{text}\n\nHãy xuất kết quả bóc tách dạng JSON:"
-        parts.append({"text": prompt_instruction})
-
-        payload = {
-            "contents": [{"parts": parts}],
-            "generationConfig": {
-                "temperature": settings.AI_TEMPERATURE,
-                "response_mime_type": "application/json"
-            }
-        }
-
-        with httpx.Client(timeout=self.timeout) as client:
-            resp = client.post(endpoint, json=payload)
-            if resp.status_code != 200:
-                raise RuntimeError(f"Gemini API error (HTTP {resp.status_code}): {resp.text}")
-
-            result = resp.json()
-            raw_reply = result["candidates"][0]["content"]["parts"][0]["text"]
-            return self._parse_json_result(raw_reply)
-
-    def _call_anthropic(
-        self,
-        text: str,
-        image_paths: List[Union[str, Path]],
-        pdf_path: Optional[Union[str, Path]]
-    ) -> Tuple[List[Dict[str, Any]], float]:
-        """Calls Anthropic Claude Messages API."""
-        endpoint = "https://api.anthropic.com/v1/messages"
-        headers = {
-            "x-api-key": self.api_key,
-            "anthropic-version": "2023-06-01",
-            "content-type": "application/json",
-        }
-
-        content_parts: List[Dict[str, Any]] = []
-
-        if pdf_path and Path(pdf_path).exists():
-            mime, b64 = file_to_base64_data_url(pdf_path)
-            content_parts.append({
-                "type": "document",
-                "source": {
-                    "type": "base64",
-                    "media_type": "application/pdf",
-                    "data": b64
-                }
-            })
-
-        for img_p in image_paths:
-            p = Path(img_p)
-            if p.exists():
-                mime, b64 = file_to_base64_data_url(p)
-                content_parts.append({
-                    "type": "image",
-                    "source": {
-                        "type": "base64",
-                        "media_type": mime,
-                        "data": b64
-                    }
-                })
-
-        prompt_text = "Dưới đây là nội dung đề thi cần số hóa:\n\n"
-        if text.strip():
-            prompt_text += text.strip() + "\n\n"
-        prompt_text += "Hãy phân tích đề thi và trả về định dạng JSON thuần túy theo hướng dẫn."
-        content_parts.append({"type": "text", "text": prompt_text})
-
-        payload = {
-            "model": self.model or "claude-3-5-sonnet-20241022",
-            "system": SYSTEM_PROMPT,
-            "messages": [{"role": "user", "content": content_parts}],
-            "max_tokens": settings.AI_MAX_TOKENS,
-            "temperature": settings.AI_TEMPERATURE,
-        }
-
-        with httpx.Client(timeout=self.timeout) as client:
-            resp = client.post(endpoint, headers=headers, json=payload)
-            if resp.status_code != 200:
-                raise RuntimeError(f"Anthropic API error (HTTP {resp.status_code}): {resp.text}")
-
-            result = resp.json()
-            raw_reply = result["content"][0]["text"]
-            return self._parse_json_result(raw_reply)
+            reply, _ = generate_reply(client, self, messages, json_output=True)
+        return self._parse_json_result(reply)
 
     def _parse_json_result(self, raw_text: str) -> Tuple[List[Dict[str, Any]], float]:
         """Parses and sanitizes LLM JSON reply into Quesy standard question models."""
@@ -661,42 +446,15 @@ class AIProviderService:
         )
 
         try:
-            mime, b64 = file_to_base64_data_url(p)
-            if self.provider == "gemini":
-                model_name = self.model or "gemini-1.5-flash"
-                endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={self.api_key}"
-                parts = [
-                    {"inline_data": {"mime_type": mime, "data": b64}},
-                    {"text": f"{SYSTEM_PROMPT_PASS2_FIGURE}\n\n{prompt_instruction}"}
-                ]
-                payload = {
-                    "contents": [{"parts": parts}],
-                    "generationConfig": {"temperature": 0.1}
-                }
-                with httpx.Client(timeout=self.timeout) as client:
-                    resp = client.post(endpoint, json=payload)
-                    if resp.status_code == 200:
-                        raw = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
-                        return self._clean_latex_output(raw)
-            else:
-                base = self.base_url or "https://api.openai.com/v1"
-                endpoint = f"{base.rstrip('/')}/chat/completions"
-                headers = {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
-                messages = [
-                    {"role": "system", "content": SYSTEM_PROMPT_PASS2_FIGURE},
-                    {
-                        "role": "user",
-                        "content": [
-                            {"type": "text", "text": prompt_instruction},
-                            {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}}
-                        ]
-                    }
-                ]
-                with httpx.Client(timeout=self.timeout) as client:
-                    resp = client.post(endpoint, headers=headers, json={"model": self.model, "messages": messages, "temperature": 0.1})
-                    if resp.status_code == 200:
-                        raw = resp.json()["choices"][0]["message"]["content"]
-                        return self._clean_latex_output(raw)
+            messages = [
+                {"role": "system", "content": SYSTEM_PROMPT_PASS2_FIGURE},
+                {"role": "user", "content": [{"type": "text", "text": prompt_instruction}, _image_part(p)]},
+            ]
+            with httpx.Client(timeout=self.timeout) as client:
+                reply, _ = generate_reply(client, self, messages)
+            return self._clean_latex_output(reply)
+        except BillingError as error:
+            logger.info("Using the source image for figure %s (%s)", p.name, error)
         except Exception as e:
             logger.warning(f"Failed to generate LaTeX for figure {p.name}: {e}")
         return ""
@@ -725,9 +483,8 @@ class AIProviderService:
         Stitching: Merges LaTeX or falls back to cropped WebP images safely.
         """
         # Pass 1: Digitize text and question structure
-        orig_sys = globals().get("SYSTEM_PROMPT")
+        prompt_token = _digitize_prompt.set(SYSTEM_PROMPT_PASS1_TEXT)
         try:
-            globals()["SYSTEM_PROMPT"] = SYSTEM_PROMPT_PASS1_TEXT
             questions, avg_conf = self.digitize_exam(
                 document_text="",
                 image_paths=annotated_page_images,
@@ -735,8 +492,7 @@ class AIProviderService:
                 filename=filename
             )
         finally:
-            if orig_sys:
-                globals()["SYSTEM_PROMPT"] = orig_sys
+            _digitize_prompt.reset(prompt_token)
 
         # Pass 2: Process all detected figures in parallel to maximize speed
         from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -748,10 +504,11 @@ class AIProviderService:
         ]
 
         if valid_figures:
-            max_workers = min(6, len(valid_figures))
+            max_workers = 1 if settings.AI_BILLING_ENABLED else min(6, len(valid_figures))
             with ThreadPoolExecutor(max_workers=max_workers) as executor:
                 future_to_fig = {
                     executor.submit(
+                        copy_context().run,
                         self.convert_figure_to_latex,
                         fig["crop_path"],
                         fig.get("type", "diagram")

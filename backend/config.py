@@ -68,27 +68,25 @@ class Settings:
     ]
 
     # AI & Vector Embeddings
-    EMBEDDING_MODEL: str = os.getenv("EMBEDDING_MODEL", "text-embedding-3-small")
     EMBEDDING_DIM: int = 1536
     SIMILARITY_WARN_THRESHOLD: float = 0.80
     SIMILARITY_BLOCK_THRESHOLD: float = 0.90
 
-    # Online AI Provider Configuration (Loaded from .env)
-    # Supported: openai | gemini | anthropic | openrouter | custom
-    # Default: High-performance local cluster armbian:8317 with gemini-3.8-flash-high & key 123
-    AI_PROVIDER: str = os.getenv("AI_PROVIDER", "custom").lower()
-    AI_API_KEY: str = (
-        os.getenv("AI_API_KEY", "")
-        or os.getenv("GEMINI_API_KEY", "")
-        or os.getenv("OPENAI_API_KEY", "")
-        or os.getenv("ANTHROPIC_API_KEY", "")
-        or os.getenv("OPENROUTER_API_KEY", "")
-    )
-    AI_MODEL: str = os.getenv("AI_MODEL", "gemini-3.8-flash-high")
-    AI_BASE_URL: str = os.getenv("AI_BASE_URL", "http://armbian:8317/v1")
+    # Shared AI configuration for all online requests.
+    AI_PROVIDER: str = os.getenv("AI_PROVIDER", "").strip().lower()
+    AI_API_KEY: str = os.getenv("AI_API_KEY", "").strip()
+    AI_MODEL: str = os.getenv("AI_MODEL", "").strip()
+    AI_BASE_URL: str = os.getenv("AI_BASE_URL", "").strip()
     AI_MAX_TOKENS: int = int(os.getenv("AI_MAX_TOKENS", "8192"))
     AI_TEMPERATURE: float = float(os.getenv("AI_TEMPERATURE", "0.1"))
     AI_TIMEOUT: float = float(os.getenv("AI_TIMEOUT", "60.0"))
+
+    AI_BILLING_ENABLED: bool = os.getenv("QUESY_AI_BILLING_ENABLED", "").lower() in ("true", "1", "yes")
+    AI_VND_PER_MILLION: int = int(os.getenv("QUESY_AI_VND_PER_MILLION", "250000"))
+    SEPAY_BANK: str = os.getenv("SEPAY_BANK", "").strip()
+    SEPAY_ACCOUNT_NUMBER: str = os.getenv("SEPAY_ACCOUNT_NUMBER", "").strip()
+    SEPAY_VIRTUAL_ACCOUNT: str = os.getenv("SEPAY_VIRTUAL_ACCOUNT", "").strip()
+    SEPAY_WEBHOOK_SECRET: str = os.getenv("SEPAY_WEBHOOK_SECRET", "").strip()
 
     # MathJax LaTeX Engine settings
     USE_MATHJAX: bool = os.getenv("USE_MATHJAX", "true").lower() in ("true", "1", "yes")

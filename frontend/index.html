@@ -173,6 +173,7 @@
             </button>
             <div id="auth-dropdown-menu" class="absolute right-0 top-full mt-2 w-56 bg-white border border-slate-200 rounded-xl shadow-xl py-1 z-50 text-sm" hidden>
                 <div class="px-3 py-2 border-b border-slate-100 text-slate-600 truncate" id="auth-dropdown-email"></div>
+                <button type="button" class="w-full text-left px-3 py-2 hover:bg-slate-50 text-slate-700" onclick="app.auth.toggleDropdown(); app.navigateTo('/wallet')">Ví và nạp tiền</button>
                 <button id="auth-admin-link" type="button" class="w-full text-left px-3 py-2 hover:bg-slate-50 text-slate-700" hidden onclick="app.auth.toggleDropdown(); app.navigateTo('/admin')">Quản trị</button>
                 <button id="auth-logout-btn" type="button" onclick="app.auth.logout()" class="w-full text-left px-3 py-2 hover:bg-rose-50 hover:text-rose-600 font-semibold text-slate-700 flex items-center space-x-2">
                   <i data-lucide="log-out" class="w-3.5 h-3.5"></i>
@@ -1925,6 +1926,61 @@
           </div>
         </div>
       </section>
+<section id="tab-wallet" class="tab-pane hidden space-y-4" aria-labelledby="wallet-title">
+  <header class="workspace-header">
+    <div class="workspace-heading">
+      <span class="workspace-heading-icon" aria-hidden="true"><i data-lucide="wallet"></i></span>
+      <div><h1 id="wallet-title" class="workspace-title">Ví và nạp tiền</h1></div>
+    </div>
+    <button id="wallet-refresh" type="button" class="btn-apple-secondary">Làm mới</button>
+  </header>
+  <p id="wallet-status" class="text-sm" role="status" aria-live="polite"></p>
+  <div class="grid gap-4 lg:grid-cols-2">
+    <section class="apple-card p-4 space-y-3" aria-labelledby="wallet-balance-title">
+      <h2 id="wallet-balance-title" class="font-bold">Số dư ví</h2>
+      <p id="wallet-balance" class="text-3xl font-semibold tabular-nums" aria-live="polite">—</p>
+      <p id="wallet-rates" class="text-sm font-medium"></p>
+    </section>
+    <section class="apple-card p-4 space-y-3" aria-labelledby="wallet-topup-title">
+      <h2 id="wallet-topup-title" class="font-bold">Nạp tiền qua SePay</h2>
+      <form id="wallet-form" class="flex flex-wrap items-end gap-2" hidden>
+        <label>Số tiền (VND) <input class="apple-input block" name="amount" type="number" inputmode="numeric" step="1" required></label>
+        <button class="btn-apple-primary">Tạo mã QR</button>
+      </form>
+      <p id="wallet-disabled" class="text-sm" hidden>Chưa mở nạp tiền qua SePay.</p>
+      <div id="wallet-payment" class="flex flex-wrap items-start gap-4 border-t border-slate-200 pt-3" hidden>
+        <img id="wallet-qr" width="172" height="172" alt="Mã QR chuyển khoản SePay" referrerpolicy="no-referrer">
+        <div class="space-y-2 text-sm">
+          <p class="font-semibold" id="wallet-payment-amount"></p>
+          <p id="wallet-payment-bank"></p>
+          <p>Nội dung chuyển khoản <strong class="block select-all" id="wallet-payment-code"></strong></p>
+          <p class="text-slate-600">Chuyển đúng số tiền và nội dung. Ví tự cập nhật khi SePay xác nhận.</p>
+        </div>
+      </div>
+    </section>
+  </div>
+  <section class="apple-card p-4 space-y-3" aria-labelledby="wallet-orders-title">
+    <h2 id="wallet-orders-title" class="font-bold">Yêu cầu nạp tiền</h2>
+    <div class="overflow-x-auto">
+      <table class="w-full text-left text-sm [&_td]:p-2 [&_th]:p-2 [&_tr]:border-b [&_tr]:border-slate-100">
+        <thead><tr><th scope="col">Thời điểm</th><th scope="col">Mã chuyển khoản</th><th scope="col">Số tiền</th><th scope="col">Trạng thái</th></tr></thead>
+        <tbody id="wallet-orders"></tbody>
+      </table>
+    </div>
+    <div id="wallet-orders-pages" class="flex gap-2"></div>
+  </section>
+  <section class="apple-card p-4 space-y-3" aria-labelledby="wallet-history-title">
+    <h2 id="wallet-history-title" class="font-bold">Lịch sử giao dịch</h2>
+    <div class="overflow-x-auto">
+      <table class="w-full text-left text-sm [&_td]:p-2 [&_th]:p-2 [&_tr]:border-b [&_tr]:border-slate-100">
+        <thead><tr><th scope="col">Thời điểm</th><th scope="col">Giao dịch</th><th scope="col">Số tiền</th><th scope="col">Tổng token</th></tr></thead>
+        <tbody id="wallet-entries"></tbody>
+      </table>
+    </div>
+    <div id="wallet-entries-pages" class="flex gap-2"></div>
+  </section>
+</section>
+
 <section id="tab-admin" class="tab-pane hidden space-y-4" aria-labelledby="admin-title">
   <header class="workspace-header">
     <div class="workspace-heading">
@@ -1951,6 +2007,12 @@
       <label>Mật khẩu của bạn <input class="apple-input block" name="password" type="password" autocomplete="current-password" required></label>
       <button class="btn-apple-primary">Lưu thay đổi</button>
     </form>
+  </section>
+
+  <section id="admin-wallet-panel" class="apple-card p-4 space-y-3" hidden aria-labelledby="admin-wallet-title">
+    <h2 id="admin-wallet-title" class="font-bold"></h2>
+    <p id="admin-wallet-balance" class="font-medium"></p>
+    <div id="admin-wallet-history" class="overflow-x-auto"></div>
   </section>
 
   <section class="apple-card p-4 space-y-3" aria-labelledby="admin-taxonomy-title">
@@ -1983,13 +2045,12 @@
 
   <section class="apple-card p-4 space-y-3" aria-labelledby="admin-services-title">
     <h2 id="admin-services-title" class="font-bold">Cấu hình AI và Tectonic</h2>
-    <p class="text-sm">Chọn cấu hình được khai báo trên máy chủ, thử với dữ liệu mẫu rồi kích hoạt.</p>
     <form id="admin-service-form" class="flex flex-wrap gap-2 items-end">
       <label>Dịch vụ <select class="apple-select block" name="service"><option value="ai">AI</option><option value="tectonic">Tectonic</option></select></label>
-      <label>Cấu hình <select class="apple-select block" name="profile"></select></label>
+      <label id="admin-service-profile" hidden>Cấu hình <select class="apple-select block" name="profile"></select></label>
       <button id="admin-test-profile" type="button" class="btn-apple-secondary">Thử kết nối</button>
-      <label>Lý do kích hoạt <input class="apple-input block" name="reason" minlength="3" maxlength="250" required></label>
-      <button class="btn-apple-primary" disabled>Kích hoạt</button>
+      <label id="admin-service-reason" hidden>Lý do kích hoạt <input class="apple-input block" name="reason" minlength="3" maxlength="250" required disabled></label>
+      <button class="btn-apple-primary" disabled hidden>Kích hoạt</button>
     </form>
     <p id="admin-service-state" class="text-sm" aria-live="polite"></p>
   </section>
@@ -2492,8 +2553,9 @@
   </div>
 
   <!-- Application Logic JS -->
-  <script src="/static/app.js?v=2.0.29"></script>
+  <script src="/static/app.js?v=2.0.30"></script>
   <script src="/static/grading.js?v=4"></script>
-  <script src="/static/admin.js?v=1"></script>
+  <script src="/static/wallet.js?v=2"></script>
+  <script src="/static/admin.js?v=4"></script>
 </body>
 </html>

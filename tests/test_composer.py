@@ -787,6 +787,8 @@ Hello
     mock_service = MagicMock()
     mock_service.api_key = "mock-secret-key"
     mock_service.provider = "openai"
+    mock_service.model = "gpt-4o-mini"
+    mock_service.base_url = "https://api.openai.com/v1"
 
     mock_client = MagicMock()
     mock_client.__enter__.return_value = mock_client
@@ -2736,25 +2738,19 @@ def test_composer_chat_api_gemini_provider_requires_configured_key(api_key):
     mock_service = MagicMock()
     mock_service.api_key = api_key
     mock_service.provider = "gemini"
-    mock_service.model = "gemini-1.5-flash"
+    mock_service.model = "gemini-3.8-flash"
     mock_service.base_url = ""
 
     mock_resp = MagicMock()
     mock_resp.status_code = 200
     mock_resp.json.return_value = {
-        "choices": [
-            {
-                "message": {
-                    "content": (
-                        "Tôi đề xuất cập nhật tiêu đề cho Gemini:\n\n"
-                        "```diff\n"
-                        "- \\title{Đề Thi Gemini Test}\n"
-                        "+ \\title{Đề Thi Gemini Chính Thức 2026}\n"
-                        "```"
-                    )
-                }
-            }
-        ]
+        "candidates": [{"content": {"parts": [{"text": (
+            "Tôi đề xuất cập nhật tiêu đề cho Gemini:\n\n"
+            "```diff\n"
+            "- \\title{Đề Thi Gemini Test}\n"
+            "+ \\title{Đề Thi Gemini Chính Thức 2026}\n"
+            "```"
+        )}]}}],
     }
 
     mock_client = MagicMock()
@@ -2780,7 +2776,7 @@ def test_composer_chat_api_gemini_provider_requires_configured_key(api_key):
             assert data["diff"] is not None
             assert data["diff"]["old_text"] == r"\title{Đề Thi Gemini Test}"
             assert data["diff"]["new_text"] == r"\title{Đề Thi Gemini Chính Thức 2026}"
-            assert mock_client.post.call_args[0][0] == "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+            assert mock_client.post.call_args[0][0] == "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent"
 
 
 # ---------------------------------------------------------------------------
@@ -3679,7 +3675,7 @@ Toạ độ đỉnh $I(-\frac{b}{2a}; -\frac{\Delta}{4a}) = (1; -1)$.
 
 def test_composer_chat_api_multimodal_mocked_ai_multiple_images_and_history():
     """TC-COMP-33: Verify POST /api/v1/composer/chat handles multiple images and preserves conversation history.
-    Checks multi-modal content array with 1 text block + N image_url blocks.
+    Checks Gemini contents with one text part followed by the two images.
     """
     mock_service = MagicMock()
     mock_service.api_key = "mock-gemini-key"
@@ -3690,13 +3686,7 @@ def test_composer_chat_api_multimodal_mocked_ai_multiple_images_and_history():
     mock_resp = MagicMock()
     mock_resp.status_code = 200
     mock_resp.json.return_value = {
-        "choices": [
-            {
-                "message": {
-                    "content": "Đã tổng hợp 2 ảnh thành câu hỏi so sánh 2 đồ thị."
-                }
-            }
-        ]
+        "candidates": [{"content": {"parts": [{"text": "Đã tổng hợp 2 ảnh thành câu hỏi so sánh 2 đồ thị."}]}}],
     }
 
     mock_client = MagicMock()
@@ -3720,24 +3710,18 @@ def test_composer_chat_api_multimodal_mocked_ai_multiple_images_and_history():
             res = client.post("/api/v1/composer/chat", json=payload)
             assert res.status_code == 200
 
-            call_args, call_kwargs = mock_client.post.call_args
-            sent_messages = call_kwargs["json"]["messages"]
-
-            # Check history preservation
-            roles = [m["role"] for m in sent_messages]
-            assert "system" in roles
-            assert roles[-3] == "user" and sent_messages[-3]["content"] == "Ảnh 1 là hàm gì?"
-            assert roles[-2] == "assistant" and sent_messages[-2]["content"] == "Ảnh 1 là hàm bậc ba."
-
-            # Check active user message has 1 text block + 2 image_url blocks
-            last_msg = sent_messages[-1]
-            assert last_msg["role"] == "user"
-            content = last_msg["content"]
-            assert isinstance(content, list)
-            assert len(content) == 3
-            assert content[0]["type"] == "text"
-            assert content[1]["type"] == "image_url" and content[1]["image_url"]["url"] == img1
-            assert content[2]["type"] == "image_url" and content[2]["image_url"]["url"] == img2
+            sent = mock_client.post.call_args.kwargs["json"]
+            assert sent["systemInstruction"]["parts"][0]["text"]
+            user, model, last = sent["contents"]
+            assert user == {"role": "user", "parts": [{"text": "Ảnh 1 là hàm gì?"}]}
+            assert model == {"role": "model", "parts": [{"text": "Ảnh 1 là hàm bậc ba."}]}
+            assert last["role"] == "user"
+            assert len(last["parts"]) == 3
+            assert last["parts"][0]["text"]
+            assert last["parts"][1:] == [
+                {"inlineData": {"mimeType": "image/png", "data": "firstImageData"}},
+                {"inlineData": {"mimeType": "image/jpeg", "data": "secondImageData"}},
+            ]
 
 
 def test_composer_chat_api_multimodal_empty_images_backward_compatibility():
@@ -4151,7 +4135,7 @@ def test_composer_system_prompt_centered_diagrams_invariant():
     mock_resp = MagicMock()
     mock_resp.status_code = 200
     mock_resp.json.return_value = {
-        "choices": [{"message": {"content": "Sample LLM reply"}}]
+        "candidates": [{"content": {"parts": [{"text": "Sample LLM reply"}]}}]
     }
 
     mock_client = MagicMock()
@@ -4172,10 +4156,7 @@ def test_composer_system_prompt_centered_diagrams_invariant():
         assert res.status_code == 200
         assert mock_client.post.called, "httpx.Client.post must be called when provider is active"
         json_payload = mock_client.post.call_args[1].get("json") or {}
-        messages = json_payload.get("messages", [])
-        assert len(messages) >= 1
-        assert messages[0]["role"] == "system"
-        captured_system_prompt = messages[0]["content"]
+        captured_system_prompt = json_payload["systemInstruction"]["parts"][0]["text"]
 
     assert captured_system_prompt is not None, "Failed to capture system_prompt from chat endpoint"
 

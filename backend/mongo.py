@@ -575,5 +575,7 @@ def initialize(database, base):
         ('students', [('classroom_id', 1), ('student_code', 1)], True),
         ('questions', [('status', 1), ('created_at', -1)], False),
         ('master_exams', [('owner_id', 1), ('created_at', -1)], False),
+        ('wallet_topups', [('user_id', 1), ('created_at', -1), ('_id', -1)], False),
+        ('wallet_entries', [('user_id', 1), ('created_at', -1), ('_id', -1)], False),
     ):
         database[name].create_index(keys, unique=unique, collation=COLLATION)

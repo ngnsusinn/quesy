@@ -16,6 +16,7 @@ os.environ.setdefault("PYTHONPATH", ".")
 
 # Never use the configured application database for tests.
 os.environ["ENVIRONMENT"] = "test"
+os.environ["QUESY_AI_BILLING_ENABLED"] = "false"
 os.environ["QUESY_TEST_MONGODB_DATABASE"] = f"quesy_test_{uuid4().hex}"
 
 from backend.database import SessionLocal, get_database, init_db

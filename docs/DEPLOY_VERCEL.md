@@ -50,6 +50,10 @@ python -m pip install -r requirements.txt
 python -m scripts.prepare_vercel
 ```
 
+Với ví SePay, chạy lại lệnh trên để tạo bộ sưu tập và chỉ mục trước khi bật tích hợp.
+Đặt các biến SePay và đơn giá `QUESY_AI_VND_PER_MILLION` trong môi trường Vercel đang triển khai.
+Xem [cấu hình ví SePay và phí AI](../README.md#ví-sepay-và-phí-ai).
+
 Với dữ liệu đã nhập từ MySQL, đối chiếu nguồn và Atlas trước khi chuyển lưu lượng.
 Lệnh kiểm tra dùng chuỗi kết nối MySQL cũ trong `DATABASE_URL` và manifest của lần nhập
 trong `_mysql_schema`. Nếu nguồn chỉ phát sinh thêm bản ghi hoặc cập nhật và Atlas vẫn
@@ -92,7 +96,7 @@ Trong Project Settings, đặt các biến sau cho môi trường tương ứng.
 | `QSTASH_TOKEN`, `QSTASH_CURRENT_SIGNING_KEY`, `QSTASH_NEXT_SIGNING_KEY` | Thông tin xác thực QStash |
 | `QUESY_PUBLIC_URL` | Origin HTTPS mà QStash gọi tới. Mặc định dùng domain Vercel của môi trường |
 | `VERCEL_AUTOMATION_BYPASS_SECRET` | Dùng system variable tự động của Vercel nếu deployment có Protection |
-| `AI_PROVIDER`, `AI_API_KEY`, `AI_MODEL`, `AI_BASE_URL` | Cấu hình nhà cung cấp AI nếu cần số hóa bằng AI |
+| `AI_PROVIDER`, `AI_API_KEY`, `AI_MODEL`, `AI_BASE_URL` | Cấu hình dùng chung cho Copilot, số hóa và dựng hình bằng AI |
 
 Dùng endpoint cấp tài khoản trong mục **S3 API** của Cloudflare, với tên bucket
 đặt riêng trong `QUESY_S3_BUCKET`.

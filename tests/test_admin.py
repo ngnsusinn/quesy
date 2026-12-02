@@ -134,6 +134,37 @@ def test_service_change_requires_successful_probe_and_revision(studio, monkeypat
     assert seen == ["https://compiler.invalid/compile"]
 
 
+def test_ai_service_uses_server_configuration(studio, monkeypatch):
+    client, _, _, operator, _ = studio
+    ai = admin.default_ai_provider_service
+    monkeypatch.setattr(ai, "provider", "gemini")
+    monkeypatch.setattr(ai, "model", "gemini-configured")
+    monkeypatch.setattr(ai, "base_url", "https://private.invalid/v1beta")
+    monkeypatch.setattr(ai, "api_key", "private-test-key")
+    monkeypatch.setenv("QUESY_AI_MODELS", "legacy-model")
+    samples = []
+
+    def digitize_sample(text):
+        samples.append(text)
+        return [{"stem": text}], 100
+
+    monkeypatch.setattr(ai, "digitize_exam", digitize_sample)
+    response = client.get(ROOT + "/services", headers=operator)
+    profile = next(item for item in response.json() if item["service"] == "ai")
+    assert (profile["model"], profile["provider"], profile["profiles"], profile["editable"]) == (
+        "gemini-configured", "gemini", ["default"], False,
+    )
+    assert profile["configured"]
+    assert "private" not in response.text
+
+    url = ROOT + "/services/ai"
+    assert client.post(url + "/test", headers=operator, json={"profile": "legacy-model"}).status_code == 422
+    assert client.post(url + "/test", headers=operator, json={"profile": "default"}).json() == {"ok": True}
+    assert len(samples) == 1
+    update = {"profile": "legacy-model", "proof": "old-proof", "reason": "Thử đổi cấu hình"}
+    assert client.put(url, headers=operator, json=update).status_code == 409
+
+
 def test_jobs_hide_private_source_and_error(studio):
     client, _, _, operator, teacher = studio
     with SessionLocal() as db:

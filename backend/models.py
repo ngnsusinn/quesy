@@ -577,3 +577,34 @@ class User(Base):
     updated_at = Column(DatabaseDateTime, default=utc_now, onupdate=utc_now)
 
 
+class Wallet(Base):
+    __tablename__ = "wallets"
+    user_id = Column(String(36), primary_key=True)
+    balance_micros = Column(Integer, nullable=False)
+    ai_call_id = Column(String(36))
+    ai_call_until = Column(DatabaseDateTime)
+
+
+class WalletTopup(Base):
+    __tablename__ = "wallet_topups"
+    id = Column(String(28), primary_key=True)
+    user_id = Column(String(36), nullable=False)
+    amount_vnd = Column(Integer, nullable=False)
+    bank = Column(String(50), nullable=False)
+    account_number = Column(String(40), nullable=False)
+    virtual_account = Column(String(40))
+    created_at = Column(DatabaseDateTime, nullable=False)
+    paid_at = Column(DatabaseDateTime)
+    sepay_transaction_id = Column(String(40))
+
+
+class WalletEntry(Base):
+    __tablename__ = "wallet_entries"
+    id = Column(String(50), primary_key=True)
+    user_id = Column(String(36), nullable=False)
+    amount_micros = Column(Integer, nullable=False)
+    kind = Column(String(20), nullable=False)
+    created_at = Column(DatabaseDateTime, nullable=False)
+    details = Column(JSON, nullable=False)
+
+

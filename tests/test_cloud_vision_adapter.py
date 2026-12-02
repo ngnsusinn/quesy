@@ -2,42 +2,73 @@
 Tests online provider integration (Gemini / OpenAI / Claude) and fallback behavior.
 """
 
+import httpx
 import pytest
+from backend.config import settings
+from backend.routers import composer
 from backend.services.ai_provider_service import (
     AIProviderService,
     default_ai_provider_service,
-    detect_provider,
-    get_default_model,
     SYSTEM_PROMPT
 )
 
 
-def test_ai_provider_service_initialization():
-    """Checks provider service defaults and configuration check."""
-    from backend.config import settings
-    orig_timeout = settings.AI_TIMEOUT
-    try:
-        settings.AI_TIMEOUT = 180.0
-        service = AIProviderService()
-        # Without API keys in test environment, is_configured should return False
-        assert isinstance(service.is_configured(), bool)
-        assert service.provider in ("gemini", "openai", "claude", "openrouter", "custom")
-        assert service.timeout == 180.0
-    finally:
-        settings.AI_TIMEOUT = orig_timeout
+def test_ai_provider_service_initialization(monkeypatch):
+    monkeypatch.setattr(settings, "AI_PROVIDER", "gemini")
+    monkeypatch.setattr(settings, "AI_MODEL", "gemini-configured")
+    monkeypatch.setattr(settings, "AI_API_KEY", "test-key")
+    monkeypatch.setattr(settings, "AI_BASE_URL", "https://ai.example.invalid/v1beta")
+    monkeypatch.setattr(settings, "AI_TIMEOUT", 180.0)
+    service = AIProviderService()
+    assert service.is_configured()
+    assert (service.provider, service.model, service.base_url, service.timeout) == (
+        "gemini", "gemini-configured", "https://ai.example.invalid/v1beta", 180.0,
+    )
 
 
-def test_provider_detection_and_default_model():
-    """Verifies default model lookup and provider detection."""
-    from backend.config import settings
-    orig_model = settings.AI_MODEL
-    try:
-        settings.AI_MODEL = ""
-        assert get_default_model("gemini") == "gemini-1.5-flash"
-        assert get_default_model("openai") == "gpt-4o"
-        assert get_default_model("anthropic") == "claude-3-5-sonnet-20241022"
-    finally:
-        settings.AI_MODEL = orig_model
+def test_provider_requires_explicit_model(monkeypatch):
+    monkeypatch.setattr(settings, "AI_MODEL", "")
+    monkeypatch.setattr(settings, "AI_API_KEY", "test-key")
+    assert not AIProviderService().is_configured()
+
+
+def test_copilot_digitization_and_figures_share_gemini_configuration(monkeypatch, tmp_path):
+    monkeypatch.setattr(settings, "AI_PROVIDER", "gemini")
+    monkeypatch.setattr(settings, "AI_MODEL", "configured-model")
+    monkeypatch.setattr(settings, "AI_BASE_URL", "https://ai.example.invalid/tenant/v1beta")
+    monkeypatch.setattr(settings, "AI_API_KEY", "shared-test-key")
+    monkeypatch.setattr(settings, "AI_TEMPERATURE", 0.25)
+    monkeypatch.setattr(settings, "AI_MAX_TOKENS", 4321)
+    ai = AIProviderService()
+    monkeypatch.setattr(composer, "default_ai_provider_service", ai)
+    pdf = tmp_path / "sample.pdf"
+    pdf.write_bytes(b"%PDF-1.7 test")
+    figure = tmp_path / "figure.png"
+    figure.write_bytes(b"image test")
+    calls = []
+
+    def reply(client, url, *, headers, json):
+        calls.append((url, headers, json))
+        texts = ("Kết quả từ cấu hình dùng chung.", '{"questions":[{"stem":"Tính 3+4."}]}',
+                 r"\begin{tikzpicture}\end{tikzpicture}")
+        return httpx.Response(200, json={"candidates": [{"content": {"parts": [
+            {"text": "internal", "thought": True}, {"text": texts[len(calls) - 1]},
+        ]}}]})
+
+    monkeypatch.setattr(httpx.Client, "post", reply)
+    response = composer.build_copilot_response(composer.ChatRequest(message="Giải thích định lý Rolle."))
+    assert response.reply == "Kết quả từ cấu hình dùng chung."
+    questions, _ = ai.digitize_exam(pdf_path=pdf)
+    assert questions[0]["stem"] == "Tính 3+4."
+    assert ai.convert_figure_to_latex(figure) == r"\begin{tikzpicture}\end{tikzpicture}"
+    assert len(calls) == 3
+    for url, headers, payload in calls:
+        assert url == "https://ai.example.invalid/tenant/v1beta/models/configured-model:generateContent"
+        assert headers["x-goog-api-key"] == "shared-test-key"
+        assert payload["generationConfig"]["temperature"] == 0.25
+        assert payload["generationConfig"]["maxOutputTokens"] == 4321
+    assert calls[1][2]["contents"][0]["parts"][1]["inlineData"]["mimeType"] == "application/pdf"
+    assert calls[2][2]["contents"][0]["parts"][1]["inlineData"]["mimeType"] == "image/png"
 
 
 def test_system_prompt_contains_2025_standards():
