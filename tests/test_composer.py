@@ -4099,6 +4099,7 @@ def test_composer_compile_large_viet_duc_exam_pdf_success(tmp_path):
         assert mock_urlopen.call_count >= 1
         sent_req = mock_urlopen.call_args[0][0]
         assert isinstance(sent_req, urllib.request.Request)
+        assert sent_req.get_header("User-agent", "").startswith("Quesy/")
         assert isinstance(sent_req.data, bytes)
         payload_data = json.loads(sent_req.data.decode("utf-8"))
         assert "timeout_s" in payload_data

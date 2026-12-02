@@ -29,10 +29,11 @@ from backend.services.latex_converter import sanitize_latex, sanitize_latex_for_
 
 logger = logging.getLogger("quesy.composer_service")
 
-from backend.config import STORAGE_DIR
+from backend.config import STORAGE_DIR, settings
 
 STORAGE_COMPOSER_CACHE = STORAGE_DIR / "composer_cache"
 STORAGE_COMPOSER_CACHE.mkdir(parents=True, exist_ok=True)
+TECTONIC_USER_AGENT = f"Quesy/{settings.APP_VERSION}"
 
 
 # ---------------------------------------------------------------------------
@@ -1502,7 +1503,9 @@ def compile_with_remote_tectonic_api(
     # If not explicitly configured in env or argument, check armbian default
     if not api_url:
         try:
-            req_check = urllib.request.Request("http://armbian:8090/health")
+            req_check = urllib.request.Request(
+                "http://armbian:8090/health", headers={"User-Agent": TECTONIC_USER_AGENT}
+            )
             with urllib.request.urlopen(req_check, timeout=0.8) as resp:
                 if resp.status == 200:
                     api_url = "http://armbian:8090/compile"
@@ -1523,7 +1526,7 @@ def compile_with_remote_tectonic_api(
         req = urllib.request.Request(
             api_url,
             data=payload,
-            headers={"Content-Type": "application/json"}
+            headers={"Content-Type": "application/json", "User-Agent": TECTONIC_USER_AGENT}
         )
 
         with urllib.request.urlopen(req, timeout=calc_timeout + 15) as resp:
@@ -1568,7 +1571,7 @@ def compile_latex_to_pdf(
     if ok:
         return ok, err, ms
     if allow_chromium and "Lỗi Tectonic API:" in err:
-        logger.warning(f"Remote Tectonic returned syntax error: {err}")
+        logger.warning("Remote Tectonic rejected the compile request: %s", err)
         return False, err, ms
 
     # 2. Try Local Tectonic
