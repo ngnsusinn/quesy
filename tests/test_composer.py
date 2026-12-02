@@ -4274,7 +4274,7 @@ def test_composer_templates_centered_diagrams_no_immini():
     assert data_tt32["pdf_url"].startswith("/api/v1/composer/pdf/")
     assert data_tt32["total_pages"] >= 1
 
-    # 3. Test frontend app.js EX_TEST_TEMPLATES and fallback currentLatex
+    # 3. Test the templates the editor can insert on demand.
     app_js_path = Path(__file__).resolve().parent.parent / "frontend" / "static" / "app.js"
     assert app_js_path.exists()
     app_js_content = app_js_path.read_text(encoding="utf-8")
@@ -4318,15 +4318,6 @@ def test_composer_templates_centered_diagrams_no_immini():
     assert r"\choiceTF[1]" in choicetf_body
     assert "a)" not in choicetf_body
     assert "b)" not in choicetf_body
-
-    # Fallback this.currentLatex must NOT contain \immini and MUST have centered tikz
-    assert "Cho hàm số bậc ba $y = f(x)$ có đồ thị như hình bên." in app_js_content
-    m_fallback = re.search(r"this\.currentLatex\s*=\s*`[\\/]*noindent[\s\S]*?\\end\{ex\}\s*`", app_js_content)
-    assert m_fallback is not None, "Fallback this.currentLatex must be updated to 2-column header"
-    fallback_code = m_fallback.group(0)
-    assert r"\immini" not in fallback_code, "Fallback this.currentLatex must not contain \\immini"
-    assert "begin{center}" in fallback_code
-    assert "samples=50" in fallback_code
 
 
 def test_composer_paste_event_isolation_and_deduplication():

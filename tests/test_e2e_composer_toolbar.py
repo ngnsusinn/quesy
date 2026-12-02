@@ -90,10 +90,17 @@ def test_e2e_composer_toolbar_streamlining():
             create_browser_account(page, f"http://127.0.0.1:{port}")
 
             page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
+            requested_urls = []
+            page.on("request", lambda request: requested_urls.append(request.url))
 
             # Navigate to /composer
             page.goto(f"http://127.0.0.1:{port}/composer", wait_until="networkidle")
             time.sleep(1.0)
+            assert page.locator("#composer-editor-input").input_value() == ""
+            assert not any(
+                path in url for url in requested_urls
+                for path in ("/api/v1/questions", "/api/v1/composer/templates", "/api/v1/composer/compile")
+            )
 
             # 1. Assert #composer-compile-partial-btn does NOT exist in DOM
             partial_btn_count = page.locator("#composer-compile-partial-btn").count()

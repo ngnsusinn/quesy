@@ -251,6 +251,7 @@
 
     // Item Bank (Default 12 Rich Standard Items)
     itemBank: [],
+    bankSummary: null,
     bankPagination: { currentPage: 1, pageSize: 12 },
     bankUI: {
       viewMode: 'detailed',
@@ -341,6 +342,7 @@
             { left: '\\(', right: '\\)', display: false },
             { left: '\\[', right: '\\]', display: true },
           ],
+          ignoredClasses: ['katex', 'tikz-diagram-wrapper'],
           throwOnError: false,
         });
       } catch (err) {
@@ -380,152 +382,126 @@
     return parts.join('').trim();
   }
 
-  function formatStemForDisplay(text, isOption = false) {
-    if (!text || typeof text !== 'string') return '';
-    let s = text;
+  function formatStemForDisplay(text, isOption = false, imageUrls = []) {
+    const fragments = [];
+    const shownImages = new Set();
+    const token = (html) => '\u0001' + (fragments.push(html) - 1) + '\u0002';
+    const restore = (value) => escapeHtml(value).replace(/\u0001(\d+)\u0002/g, (_, index) => fragments[index] || '');
+    let source = String(text || '').replace(/[\u0001\u0002]|\r/g, '');
+    source = source.replace(/^[ \t]*\x60{3}math[ \t]*\n([\s\S]*?)^[ \t]*\x60{3}[ \t]*$/gmi,
+      (_, formula) => '\\[' + formula.trim() + '\\]');
+    source = source.replace(/^[ \t]*\x60{3}(?:latex|tex)?[ \t]*$/gmi, '');
+    source = source.replace(/\\(?:begin|end)\{center\}|\\centering\b/g, '');
 
-    // Remove any redundant center environment tags wrapping the diagram or in text
-    s = s.replace(/\\+(?:begin|end)\{center\}/g, '');
-
-    // 1. Extract and protect all TikZ blocks BEFORE any LaTeX formatting!
-    // Matches \begin{tikzpicture}...\end{tikzpicture} with any leading/trailing slashes or math delimiters
-    const tikzBlocks = [];
-    s = s.replace(/(\\?\$*\s*(?:\\+begin\{center\}\s*)?\\+begin\{tikzpicture\}[\s\S]*?\\+end\{tikzpicture\}(?:\s*\\+end\{center\})?\s*\\?\$*)/g, (match) => {
-      let cleanTikz = match.trim();
-      // Remove any erroneous outer $$ or $ delimiters
-      while (cleanTikz.startsWith('$')) cleanTikz = cleanTikz.slice(1).trim();
-      while (cleanTikz.endsWith('$')) cleanTikz = cleanTikz.slice(0, -1).trim();
-      // Remove center tags inside tikz block
-      cleanTikz = cleanTikz.replace(/\\+(?:begin|end)\{center\}/g, '').trim();
-      // Normalize any excessive backslashes (e.g. \\begin -> \begin)
-      cleanTikz = cleanTikz.replace(/\\\\([a-zA-Z]+)/g, '\\$1');
-      if (!cleanTikz.startsWith('\\')) cleanTikz = '\\' + cleanTikz;
-      const encoded = encodeURIComponent(cleanTikz);
-      tikzBlocks.push(encoded);
-      return `__TIKZ_BLOCK_PLACEHOLDER_${tikzBlocks.length - 1}__`;
+    source = source.replace(/\\+begin\{tikzpicture\}[\s\S]*?\\+end\{tikzpicture\}/g, (code) => {
+      const latex = code.startsWith('\\\\') ? code.replace(/\\\\/g, '\\') : code;
+      return token(`<figure class="question-figure tikz-diagram-wrapper" data-tikz="${escapeHtml(latex)}">
+        <figcaption role="status">Đang tải hình TikZ…</figcaption>
+      </figure>`);
     });
 
-    const images = [];
-    const storeImage = (original, url, alt) => {
-      let imageUrl;
-      try { imageUrl = new URL(url.trim(), location.origin); } catch { return original; }
-      if (!['https:', 'http:'].includes(imageUrl.protocol)) return original;
-      images.push({ url: imageUrl.href, alt });
-      return '__QUESY_IMAGE_' + (images.length - 1) + '__';
+    source = source.replace(/\\begin\{tabular(?:\*\}\{[^{}]*\}|\})(?:\[[^\]]*\])?\{[^}\n]*\}([\s\S]*?)\\end\{tabular\*?\}/g, (_, body) => {
+      const rows = body.replace(/\\(?:hline|toprule|midrule|bottomrule)\b|\\cline\{[^}]*\}/g, '')
+        .split(/\\\\(?![{}])(?:\[[^\]]*\])?/).filter((row) => row.trim())
+        .map((row) => row.split(/(?<!\\)&/).map((cell) => '<td>' + restore(cell.trim()) + '</td>').join(''));
+      return token(`<div class="question-table-scroll"><table><tbody>${rows.map((row) => '<tr>' + row + '</tr>').join('')}</tbody></table></div>`);
+    });
+
+    // Recognize wrappers around a standalone block without consuming neighboring formulas.
+    source = source.replace(/^[ \t]*(?:\$\$[ \t\r\n]*(\u0001\d+\u0002)[ \t\r\n]*\$\$|\\\[[ \t\r\n]*(\u0001\d+\u0002)[ \t\r\n]*\\\])[ \t]*(?=$|\n)/gm,
+      (_, dollars, brackets) => dollars || brackets);
+
+    const image = (url, alt) => {
+      let parsed;
+      try { parsed = new URL(url.trim(), location.origin); } catch { return ''; }
+      if (!['https:', 'http:'].includes(parsed.protocol) || shownImages.has(parsed.href)) return '';
+      shownImages.add(parsed.href);
+      return `<figure class="question-figure"><img loading="lazy" src="${escapeHtml(parsed.href)}" alt="${escapeHtml(alt || 'Hình minh họa')}"></figure>`;
     };
-    s = s.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (original, alt, url) => storeImage(original, url, alt));
-    s = s.replace(/\[IMAGE:\s*([^\]]+)\]/g, (original, url) => storeImage(original, url, 'Hình minh họa'));
-    s = escapeHtml(formatLatexRules(s));
-    images.forEach((image, index) => {
-      const html = '<div class="my-3 flex justify-center"><img class="max-h-64 rounded-lg object-contain" src="'
-        + escapeHtml(image.url) + '" alt="' + escapeHtml(image.alt) + '"></div>';
-      s = s.replace('__QUESY_IMAGE_' + index + '__', html);
+    const embedImage = (url, alt) => {
+      const html = image(url, alt);
+      return html ? token(html) : '';
+    };
+    source = source.replace(/!\[([^\]]*)\]\(([^)\n]+)\)/g, (_, alt, url) => embedImage(url, alt));
+    source = source.replace(/\[IMAGE:\s*([^\]\n]+)\]/gi, (_, url) => embedImage(url));
+    // Read crop references in older jobs as URLs without inserting their HTML into the page.
+    source = source.replace(/(?:<div\b[^>]*\bcrop-figure-fallback\b[^>]*>\s*)?<img\b[^>]*\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)')[^>]*>(?:\s*<\/div>)?/gi,
+      (original, doubleQuoted, singleQuoted) => {
+        const url = doubleQuoted || singleQuoted;
+        return url.startsWith('/api/v1/digitize/assets/') ? embedImage(url) : original;
+      });
+
+    // Protect math before looking for pipe-delimited Markdown tables.
+    const math = /(?<!\\)(?:\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|\$(?:\\.|[^$\n\\])+\$)|\\begin\{(array|matrix|pmatrix|bmatrix|Bmatrix|vmatrix|Vmatrix|cases|aligned|gathered|equation\*?|align\*?|gather\*?)\}[\s\S]*?\\end\{\1\}/g;
+    source = source.replace(math, (formula, env) => {
+      if (env) {
+        const body = formula.replace(/(?<!\\)\$/g, '');
+        formula = '\\[' + body
+          .replace(/\\(begin|end)\{equation\*?\}/g, '')
+          .replace(/\\(begin|end)\{align\*?\}/g, '\\$1{aligned}')
+          .replace(/\\(begin|end)\{gather\*?\}/g, '\\$1{gathered}') + '\\]';
+      }
+      return token(escapeHtml(formula));
     });
 
-    // 5. Restore TikZ blocks into interactive SVG diagram wrappers
-    for (let idx = 0; idx < tikzBlocks.length; idx++) {
-      const placeholder = `__TIKZ_BLOCK_PLACEHOLDER_${idx}__`;
-      const wrapperHtml = isOption
-        ? `<div class="tikz-diagram-wrapper tikz-option-wrapper my-1 p-1.5 bg-white rounded-lg border border-slate-200 shadow-2xs flex flex-col items-center w-full" data-tikz="${tikzBlocks[idx]}">
-            <div class="tikz-status text-[10px] text-slate-500 flex items-center space-x-1.5 py-1.5">
-              <i data-lucide="loader-2" class="w-3.5 h-3.5 animate-spin text-brand-600"></i>
-              <span>Đang tải hình...</span>
-            </div>
-          </div>`
-        : `<div class="tikz-diagram-wrapper my-3 p-3 bg-slate-50/90 rounded-xl border border-slate-200/80 shadow-xs flex flex-col items-center" data-tikz="${tikzBlocks[idx]}">
-            <div class="tikz-status text-xs text-slate-500 flex items-center space-x-2 py-3">
-              <i data-lucide="loader-2" class="w-4 h-4 animate-spin text-brand-600"></i>
-              <span class="font-medium">Đang kết xuất đồ thị TikZ vector...</span>
-            </div>
-          </div>`;
-      s = s.replace(placeholder, wrapperHtml);
-    }
+    const cells = (line) => line.trim().replace(/^\||(?<!\\)\|$/g, '').split(/(?<!\\)\|/).map((cell) => cell.trim());
+    source = source.replace(/^([^\n]*\|[^\n]*)\n([ \t|:-]+)((?:\n[^\n]*\|[^\n]*)*)/gm, (original, header, divider, body) => {
+      const headings = cells(header);
+      const columns = cells(divider);
+      if (headings.length !== columns.length || !columns.every((cell) => /^:?-{3,}:?$/.test(cell))) return original;
+      const head = headings.map((cell) => `<th scope="col">${restore(cell)}</th>`).join('');
+      const rows = body.trim() ? body.trim().split('\n').map((line) =>
+        '<tr>' + cells(line).map((cell) => `<td>${restore(cell)}</td>`).join('') + '</tr>').join('') : '';
+      return token(`<div class="question-table-scroll"><table><thead><tr>${head}</tr></thead><tbody>${rows}</tbody></table></div>`);
+    });
+    const isBlock = (index) => /^(?:<div\b|<figure\b|\$\$|\\\[)/.test(fragments[index]);
+    source = source
+      .replace(/(?:\n[ \t]*)+(\u0001(\d+)\u0002)/g, (match, fragment, index) => isBlock(index) ? fragment : match)
+      .replace(/(\u0001(\d+)\u0002)(?:[ \t]*\n)+/g, (match, fragment, index) => isBlock(index) ? fragment : match);
+    const attachments = Array.isArray(imageUrls) ? imageUrls.map((url) => typeof url === 'string' ? image(url) : '').join('') : '';
+    const html = restore(source.trim()) + attachments;
+    const tag = isOption && !/<(?:div|figure)\b/.test(html) ? 'span' : 'div';
+    return `<${tag} class="question-content">${html}</${tag}>`;
+  }
 
-    return s;
+  const tikzPreviews = new Map();
+
+  function fetchTikzPreview(code) {
+    if (!tikzPreviews.has(code)) {
+      const pending = apiJson('/digitize/render-tikz', {
+        method: 'POST',
+        body: JSON.stringify({ tikz_code: code }),
+      }).then((result) => {
+        if (!result.success || !result.svg) throw new Error('Không kết xuất được hình TikZ.');
+        return result.svg.replace(/\ue030/g, '&#x2032;');
+      }).catch((error) => {
+        if (tikzPreviews.get(code) === pending) tikzPreviews.delete(code);
+        throw error;
+      });
+      tikzPreviews.set(code, pending);
+      if (tikzPreviews.size > 80) tikzPreviews.delete(tikzPreviews.keys().next().value);
+    }
+    return tikzPreviews.get(code);
   }
 
   async function renderTikzDiagrams(container) {
-    if (!container) return;
     const wrappers = container.querySelectorAll('.tikz-diagram-wrapper[data-tikz]');
     for (const wrap of wrappers) {
-      if (wrap.getAttribute('data-rendered') === 'true') continue;
-      const rawTikz = decodeURIComponent(wrap.getAttribute('data-tikz') || '');
-      if (!rawTikz) continue;
+      if (!wrap.isConnected || wrap.dataset.rendered) continue;
+      wrap.dataset.rendered = 'pending';
+      const code = wrap.dataset.tikz;
       try {
-        const res = await request(`${API_BASE_URL}/digitize/render-tikz`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ tikz_code: rawTikz })
-        });
-        if (res.ok) {
-          const data = await res.json();
-          if (data.success && data.svg) {
-            wrap.setAttribute('data-rendered', 'true');
-
-            // Extract and register @font-face rules into document head so Chromium loads TeX fonts
-            const fontFaceMatches = data.svg.match(/@font-face\{[^{}]*\}/g);
-            if (fontFaceMatches) {
-              let globalFontStyle = document.getElementById('quesy-tikz-embedded-fonts');
-              if (!globalFontStyle) {
-                globalFontStyle = document.createElement('style');
-                globalFontStyle.id = 'quesy-tikz-embedded-fonts';
-                document.head.appendChild(globalFontStyle);
-              }
-              fontFaceMatches.forEach((rule) => {
-                const normRule = rule.replace(/application\/x-font-woff/g, 'font/woff');
-                if (!globalFontStyle.textContent.includes(normRule.substring(0, 45))) {
-                  globalFontStyle.textContent += '\n' + normRule;
-                }
-              });
-            }
-
-            let cleanSvg = data.svg.replace(/\ue030/g, '&#x2032;');
-            cleanSvg = cleanSvg.replace(/'Times New Roman'/g, "'CMU Serif', 'Latin Modern Roman', 'Computer Modern', serif");
-
-            if (wrap.classList.contains('tikz-option-wrapper')) {
-              cleanSvg = cleanSvg.replace(/<svg(\s[^>]*)>/i, '<svg class="max-w-full h-auto max-h-48 object-contain mx-auto" $1>');
-              wrap.innerHTML = `
-                <div class="overflow-x-auto max-w-full w-full flex justify-center py-1">
-                  ${cleanSvg}
-                </div>
-              `;
-            } else {
-              // Clean and enhance SVG styling for responsive web display
-              cleanSvg = cleanSvg.replace(/<svg(\s[^>]*)>/i, '<svg class="max-w-full h-auto max-h-80 object-contain shadow-2xs rounded-lg bg-white p-2" $1>');
-
-              wrap.innerHTML = `
-                <div class="w-full flex items-center justify-between text-[11px] font-bold text-slate-500 mb-2 border-b border-slate-200/60 pb-1">
-                  <span class="flex items-center space-x-1.5 text-brand-700">
-                    <i data-lucide="line-chart" class="w-3.5 h-3.5"></i>
-                    <span>Đồ thị / Hình vẽ (TikZ Vector)</span>
-                  </span>
-                  <span class="text-[10px] text-slate-400 font-normal">Vector SVG</span>
-                </div>
-                <div class="overflow-x-auto max-w-full w-full flex justify-center py-2">
-                  <div class="inline-flex justify-center items-center bg-white rounded-xl border border-slate-200/90 shadow-2xs p-3 min-w-[280px] max-w-full">
-                    ${cleanSvg}
-                  </div>
-                </div>
-              `;
-            }
-            if (window.lucide) lucide.createIcons();
-            continue;
-          }
-        }
-      } catch (err) {
-        console.warn('TikZ render error:', err);
+        const svg = await fetchTikzPreview(code);
+        const diagram = document.createElement('img');
+        diagram.alt = code.includes('\\tkzTabInit') ? 'Bảng biến thiên' : 'Hình vẽ hoặc đồ thị TikZ';
+        diagram.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+        wrap.replaceChildren(diagram);
+        wrap.dataset.rendered = 'true';
+      } catch {
+        wrap.dataset.rendered = 'failed';
+        wrap.innerHTML = `<figcaption>Chưa kết xuất được hình TikZ.</figcaption>
+          <details><summary>Xem mã TikZ</summary><pre>${escapeHtml(code)}</pre></details>`;
       }
-      wrap.setAttribute('data-rendered', 'true');
-      wrap.innerHTML = `
-        <div class="text-xs text-slate-600 p-2 bg-white rounded-lg border border-slate-200 w-full">
-          <div class="font-bold text-[10px] text-slate-700 mb-1 flex items-center space-x-1">
-            <i data-lucide="code" class="w-3 h-3 text-slate-500"></i>
-            <span>Mã TikZ</span>
-          </div>
-          <pre class="font-mono text-[9px] bg-slate-50 p-1.5 rounded border border-slate-200 overflow-x-auto text-slate-700">${escapeHtml(rawTikz)}</pre>
-        </div>
-      `;
-      if (window.lucide) lucide.createIcons();
     }
   }
 
@@ -882,6 +858,7 @@
     // Refresh specific tab contents
     if (tabId === 'dashboard') {
       renderDashboard();
+      if (!state.bankSummary) refreshBankSummary();
     } else if (tabId === 'composer') {
       composer.init();
     } else if (tabId === 'digitize') {
@@ -913,24 +890,18 @@
   // 7. TAB 1: DASHBOARD
   // ============================================================================
   function renderDashboard() {
-    const totalCount = state.itemBank ? state.itemBank.length : 0;
-    const approvedCount = state.itemBank ? state.itemBank.filter((q) => q.status === 'APPROVED').length : 0;
-    const rate = totalCount > 0 ? Math.round((approvedCount / totalCount) * 100) : 0;
-
+    const { total, approved } = state.bankSummary || {};
     const totalEl = document.getElementById('dash-metric-total');
     const approvedEl = document.getElementById('dash-metric-approved');
     const approvedCountEl = document.getElementById('dash-count-approved');
     const matricesEl = document.getElementById('dash-metric-matrices');
     const variantsEl = document.getElementById('dash-metric-variants');
 
-    if (totalEl) totalEl.innerText = totalCount > 0 ? totalCount.toLocaleString() : '1,480';
-    if (approvedEl) approvedEl.innerText = totalCount > 0 ? `${rate}%` : '95.4%';
-    if (approvedCountEl) approvedCountEl.innerText = totalCount > 0 ? `${approvedCount.toLocaleString()} câu` : '1,412 câu';
+    totalEl.textContent = total?.toLocaleString('vi-VN') ?? '—';
+    approvedEl.textContent = total === undefined ? '—' : (total ? Math.round(approved * 100 / total) : 0) + '%';
+    approvedCountEl.textContent = approved === undefined ? '' : approved.toLocaleString('vi-VN') + ' câu';
     if (matricesEl) matricesEl.innerText = (state.matrixConfig && state.matrixConfig.rows && state.matrixConfig.rows.length > 0) ? '8' : '8';
     if (variantsEl) variantsEl.innerText = (state.shuffledVariants && state.shuffledVariants.variants && Object.keys(state.shuffledVariants.variants).length > 0) ? Object.keys(state.shuffledVariants.variants).length.toString() : '48';
-
-    const bankBadge = document.getElementById('bank-count-badge');
-    if (bankBadge) bankBadge.innerText = totalCount > 0 ? totalCount : 12;
 
     renderKaTeX(document.getElementById('tab-dashboard'));
     if (window.lucide) {
@@ -940,19 +911,18 @@
 
   function loadStandard2026Blueprint() {
     navigateTo('/composer');
-    setTimeout(() => {
-      const editor = document.getElementById('composer-editor-input');
-      if (editor && (!editor.value || editor.value.trim().length === 0)) {
-        if (window.app && window.app.composer) {
-          window.app.composer.insertTemplate('dethi_quocgia_full');
-        }
-      }
-    }, 150);
+    const editor = document.getElementById('composer-editor-input');
+    if (editor.value.trim() && !confirm('Thay nội dung đang soạn bằng đề mẫu mã 0101?')) return;
+    editor.select();
+    composer.insertTemplate('dethi_quocgia_full');
+    const title = document.getElementById('composer-doc-title');
+    title.value = 'Đề thi THPT 2026 – Mã 0101';
+    composer.handleTitleChange(title.value);
   }
 
   function openQuickAction(action) {
     if (action === 'composer') {
-      loadStandard2026Blueprint();
+      navigateTo('/composer');
     } else if (action === 'digitize') {
       navigateTo('/digitize');
     } else if (action === 'matrix') {
@@ -1092,9 +1062,10 @@
       }
 
       if (['pdf', 'txt'].includes(previews[0].type)) {
+        const previewUrl = previews[0].url + (previews[0].type === 'pdf' ? '#pagemode=none&view=FitH' : '');
         scrollContainer.innerHTML = `
-          <div class="w-full h-full min-h-[64vh] flex flex-col bg-slate-200 rounded-lg overflow-hidden border border-slate-300 shadow-inner">
-            <iframe id="doc-pdf-iframe" src="${previews[0].url}" class="w-full h-full min-h-[64vh] border-0 rounded bg-white" title="Xem trước tài liệu nguồn"></iframe>
+          <div class="digitize-source-frame">
+            <iframe id="doc-pdf-iframe" src="${escapeHtml(previewUrl)}" title="Xem trước tài liệu nguồn"></iframe>
           </div>
         `;
         return;
@@ -1162,9 +1133,10 @@
       // Case A: PDF Document -> Direct browser native PDF streaming viewer
       if (['pdf', 'txt'].includes(fileType) || filename.endsWith('.pdf')) {
         const previewUrl = job.previewUrl || `${API_BASE_URL}/digitize/jobs/${job.jobId}/preview`;
+        const frameUrl = previewUrl + (fileType === 'pdf' || filename.endsWith('.pdf') ? '#pagemode=none&view=FitH' : '');
         scrollContainer.innerHTML = `
-          <div class="w-full h-full min-h-[64vh] flex flex-col bg-slate-200 rounded-lg overflow-hidden border border-slate-300 shadow-inner">
-            <iframe id="doc-pdf-iframe" src="${escapeHtml(previewUrl)}" class="w-full h-full min-h-[64vh] border-0 rounded bg-white" title="Tài liệu nguồn"></iframe>
+          <div class="digitize-source-frame">
+            <iframe id="doc-pdf-iframe" src="${escapeHtml(frameUrl)}" title="Tài liệu nguồn"></iframe>
             <a href="${escapeHtml(previewUrl)}" target="_blank" rel="noopener" class="bg-white p-2 text-xs text-brand-600">Mở tài liệu gốc</a>
           </div>
         `;
@@ -1175,8 +1147,8 @@
       if (fileType === 'docx' || fileType === 'doc' || filename.endsWith('.docx') || filename.endsWith('.doc')) {
         const previewUrl = job.previewUrl || `${API_BASE_URL}/digitize/jobs/${job.jobId}/preview`;
         scrollContainer.innerHTML = `
-          <div class="w-full h-full min-h-[64vh] flex flex-col bg-slate-200 rounded-lg overflow-hidden border border-slate-300 shadow-inner">
-            <iframe id="doc-docx-iframe" src="${escapeHtml(previewUrl)}" class="w-full h-full min-h-[64vh] border-0 rounded bg-white" title="Bản đọc tài liệu Word"></iframe>
+          <div class="digitize-source-frame">
+            <iframe id="doc-docx-iframe" src="${escapeHtml(previewUrl)}" title="Bản đọc tài liệu Word"></iframe>
           </div>
         `;
         return;
@@ -1246,7 +1218,7 @@
           return `<li class="break-words"><strong>${escapeHtml(statement.label)}.</strong> ${formatStemForDisplay(statement.content, true)} <strong>${key}</strong></li>`;
         }).join('');
       } else if (q.item_format === 'SHORT_ANSWER') {
-        answers = `<li><strong>Đáp số:</strong> ${escapeHtml(q.short_answer_value || 'Chưa có')}</li>`;
+        answers = `<li><strong>Đáp số:</strong> ${formatStemForDisplay(q.short_answer_value || 'Chưa có', true)}</li>`;
       }
       return `
         <article id="hitl-card-q-${id}" class="apple-card space-y-2 p-3 text-sm">
@@ -1257,8 +1229,9 @@
               Chọn câu ${index + 1}
             </label>
           </div>
-          <div class="break-words">${formatStemForDisplay(q.stem)}</div>
+          ${formatStemForDisplay(q.stem, false, q.image_urls)}
           ${answers ? `<ul class="space-y-1 text-xs text-slate-700">${answers}</ul>` : ''}
+          ${q.explanation ? `<details class="question-explanation"><summary>Lời giải</summary>${formatStemForDisplay(q.explanation)}</details>` : ''}
           <button type="button" class="btn-apple-secondary" onclick="app.openQuestionEditorModal(${id})" ${job.saving ? 'disabled' : ''}>Chỉnh sửa</button>
         </article>`;
     }).join('');
@@ -1415,7 +1388,7 @@
       if (!response.ok) throw digitizeResponseError(result, 'Chưa lưu được câu hỏi.');
       job.status = 'COMPLETED';
       setDigitizeStatus(`Đã lưu ${result.committed_count} câu hỏi vào ngân hàng.`);
-      await fetchQuestionsFromDB();
+      await refreshBankSummary();
     } catch (error) {
       if (job.status !== 'COMPLETED') setDigitizeStatus(error.message);
     } finally {
@@ -1678,10 +1651,10 @@
               ...question, id: index + 1, included: false,
               item_format: question.item_format || 'SINGLE_CHOICE',
               options: (question.options || []).map((option) => ({
-                ...option, content: cleanOptionAnswer(option.content) || '',
+                ...option, content: (option.content || '').replace(/^[A-D][.)]\s+/, ''),
               })),
               sub_statements: (question.sub_statements || []).map((sub) => ({ ...sub, content: sub.content || '' })),
-              short_answer_value: cleanShortAnswer(question.short_answer_value || question.short_answer_key || question.expected_answer),
+              short_answer_value: String(question.short_answer_value ?? question.short_answer_key ?? question.expected_answer ?? ''),
             })),
           });
           const messages = {
@@ -2006,7 +1979,6 @@
     }
   }
 
-  let _livePreviewTimer = null;
   function updateQuestionEditorLivePreview() {
     const stemInput = document.getElementById('q-edit-stem');
     const stemPreview = document.getElementById('q-edit-stem-preview');
@@ -2023,12 +1995,6 @@
       expPreview.innerHTML = val ? `<strong>Hướng dẫn giải:</strong> ${formatStemForDisplay(val)}` : '<span class="text-slate-400 italic">Xem trước lời giải...</span>';
       renderKaTeX(expPreview);
     }
-
-    clearTimeout(_livePreviewTimer);
-    _livePreviewTimer = setTimeout(() => {
-      if (stemPreview) renderTikzDiagrams(stemPreview);
-      if (expPreview) renderTikzDiagrams(expPreview);
-    }, 200);
   }
 
   function standardizeModalStemToTkz() {
@@ -2194,7 +2160,16 @@
     });
   }
 
-  function loadSampleExam(type) {
+  async function loadSampleExam(type) {
+    if (!['math12_standard', 'true_false_group'].includes(type)) return;
+    let questions;
+    try {
+      const filters = type === 'true_false_group' ? '&item_format=TRUE_FALSE_GROUP' : '';
+      questions = await apiJson('/questions?limit=5' + filters);
+    } catch (err) {
+      showToast('Không tải được câu hỏi mẫu. ' + err.message, 'error');
+      return;
+    }
     state.digitizeJob.jobId = null;
     state.digitizeJob.previewUrl = null;
     state.digitizeJob.previewImages = [];
@@ -2203,7 +2178,7 @@
       showToast('Đang nạp đề mẫu Toán 12 (LaTeX + Đồ thị)...', 'info');
       state.digitizeJob.filename = 'De_Mau_Toan_12_Chuan_2025.pdf';
       state.digitizeJob.fileType = 'sample_docx';
-      state.digitizeJob.questions = JSON.parse(JSON.stringify(state.itemBank.slice(0, 5))).map((q, idx) => ({
+      state.digitizeJob.questions = questions.map((q, idx) => ({
         ...q,
         id: idx + 1,
         code: q.code || `TOAN12-${String(idx + 1).padStart(3, '0')}`,
@@ -2218,8 +2193,7 @@
       showToast('Đang nạp đề mẫu trắc nghiệm Đúng/Sai 4 ý...', 'info');
       state.digitizeJob.filename = 'De_Mau_Dung_Sai_4_Y_QD764.docx';
       state.digitizeJob.fileType = 'sample_tf';
-      const tfQuestions = state.itemBank.filter((q) => q.item_format === 'TRUE_FALSE_GROUP');
-      state.digitizeJob.questions = JSON.parse(JSON.stringify(tfQuestions.length > 0 ? tfQuestions : state.itemBank.slice(0, 4))).map((q, idx) => ({
+      state.digitizeJob.questions = questions.slice(0, 4).map((q, idx) => ({
         ...q,
         id: idx + 1,
         code: q.code || `TF-${String(idx + 1).padStart(3, '0')}`,
@@ -4655,12 +4629,22 @@
     }
   }
 
-  async function fetchQuestionsFromDB(syncBadge = true) {
+  async function refreshBankSummary() {
     try {
-      const list = await apiJson('/questions?limit=5000');
-      state.itemBank = list;
+      state.bankSummary = await apiJson('/questions/count');
+      updateBankCountBadge(state.bankSummary.total);
+      if (state.currentTab === 'dashboard') renderDashboard();
+    } catch (err) {
+      console.warn('Could not refresh question counts:', err);
+    }
+  }
+
+  async function fetchQuestionsFromDB() {
+    if (state.currentTab !== 'itembank') return;
+    try {
+      state.itemBank = await apiJson('/questions?limit=5000');
       renderItemBank();
-      if (syncBadge) updateBankCountBadge(list.length);
+      await refreshBankSummary();
     } catch (err) {
       showToast('Không tải được ngân hàng câu hỏi. ' + err.message, 'error');
     }
@@ -4668,7 +4652,10 @@
 
   function updateBankCountBadge(count) {
     const badge = document.getElementById('bank-count-badge');
-    if (badge) badge.textContent = count;
+    if (badge) {
+      badge.textContent = count;
+      badge.hidden = false;
+    }
   }
 
   function openQuestionDetailModal(id) {
@@ -5069,8 +5056,7 @@
     });
   }
 
-  async function startWorkspace() {
-    await fetchQuestionsFromDB();
+  function startWorkspace() {
     if (!auth.user) return;
     setupPaperDropZone();
     setupWorkspaceDialogs();
@@ -5142,7 +5128,7 @@
   // ============================================================================
   const composer = {
     initialized: false,
-    activeTitle: 'Đề thi Khảo sát Toán 12',
+    activeTitle: 'Đề thi chưa đặt tên',
     currentLatex: '',
     isCompiling: false,
     compileQueued: false,
@@ -5393,11 +5379,10 @@ $y = -(x-2)^2 + 1 \\le 1$. Đạt được khi $x = 2$.
       return updated.join('');
     },
 
-    async init() {
+    init() {
       if (this.initialized) return;
       this.initialized = true;
 
-      // 1. Restore Title
       const savedTitle = composerStorage.getItem('quesy_composer_title');
       if (savedTitle) {
         this.activeTitle = savedTitle;
@@ -5405,81 +5390,9 @@ $y = -(x-2)^2 + 1 \\le 1$. Đạt được khi $x = 2$.
         if (titleEl) titleEl.value = savedTitle;
       }
 
-      // 2. Load Templates list from API
-      try {
-        const res = await request(`${API_BASE_URL}/composer/templates`);
-        if (res.ok) {
-          const data = await res.json();
-          if (data.templates) {
-            data.templates.forEach((t) => {
-              this.templates[t.id] = t;
-            });
-          }
-        }
-      } catch (e) {
-        console.warn('Could not load templates from API:', e);
-      }
-
-      // 3. Restore Content or fallback to ex_test standard template
-      const savedContent = composerStorage.getItem('quesy_composer_content');
+      const savedContent = composerStorage.getItem('quesy_composer_content') || '';
       const editor = document.getElementById('composer-editor-input');
-      if (savedContent && savedContent.trim()) {
-        this.currentLatex = extractPreambleFreeBody(savedContent);
-      } else if (this.templates['ex_test_standard_exam']) {
-        this.currentLatex = extractPreambleFreeBody(this.templates['ex_test_standard_exam'].latex);
-      } else if (this.templates['circular_32_full_exam']) {
-        this.currentLatex = extractPreambleFreeBody(this.templates['circular_32_full_exam'].latex);
-      } else {
-        this.currentLatex = `\\noindent
-\\begin{minipage}[t]{0.38\\textwidth}
-  \\centering
-  \\textbf{SỞ GIÁO DỤC VÀ ĐÀO TẠO ...}\\\\
-  \\textbf{TRƯỜNG THPT ...}\\\\
-  \\textbf{ĐỀ CHÍNH THỨC}
-\\end{minipage}
-\\hfill
-\\begin{minipage}[t]{0.58\\textwidth}
-  \\centering
-  \\textbf{KỲ THI TỐT NGHIỆP THPT NĂM 2025}\\\\
-  \\textbf{MÔN: TOÁN}\\\\
-  \\textit{Thời gian làm bài: 90 phút (không kể thời gian phát đề)}
-\\end{minipage}
-\\vspace{0.25cm}
-\\noindent
-Họ và tên thí sinh: \\dotfill\\ Số báo danh: \\dotfill\\ \\hfill \\framebox{\\textbf{Mã đề: 0102}}
-\\vspace{0.1cm}
-\noindent\rule{\textwidth}{0.5pt}
-\\vspace{0.3cm}
-\\vspace{0.4cm}
-
-\\section*{PHẦN I. Câu trắc nghiệm nhiều phương án lựa chọn}
-\\textit{Thí sinh trả lời từ câu 1 đến câu 12. Mỗi câu hỏi thí sinh chỉ chọn một phương án.}
-
-\\begin{ex}
-Cho hàm số bậc ba $y = f(x)$ có đồ thị như hình bên. Hàm số đã cho đồng biến trên khoảng nào dưới đây?
-\\begin{center}
-  \\begin{tikzpicture}[scale=0.55, >=stealth]
-    \\draw[->] (-3, 0) -- (3.5, 0) node[right] {$x$};
-    \\draw[->] (0, -4) -- (0, 4.5) node[above] {$y$};
-    \\node[below left] at (0, 0) {$O$};
-    \\draw[dashed] (-1, 0) node[below] {$-1$} -- (-1, 3) -- (0, 3) node[left] {$3$};
-    \\draw[dashed] (2, 0) node[above] {$2$} -- (2, -2) -- (0, -2) node[left] {$-2$};
-    \\draw[thick, smooth, samples=50, domain=-2.3:3.1] plot (\\x, {(\\x)^3 - 1.5*(\\x)^2 - 6*(\\x) + 0.5});
-    \\fill (-1, 3) circle (1.5pt);
-    \\fill (2, -2) circle (1.5pt);
-  \\end{tikzpicture}
-\\end{center}
-\\choice
-{\\True $(-\\infty; -1)$}
-{$(-1; 2)$}
-{$(0; 2)$}
-{$(-\\infty; 2)$}
-\\begin{loigiai}
-Dựa vào đồ thị, hàm số đồng biến trên các khoảng $(-\\infty; -1)$ và $(2; +\\infty)$.
-\\end{loigiai}
-\\end{ex}
-`;
-      }
+      this.currentLatex = extractPreambleFreeBody(savedContent);
 
       if (editor) {
         editor.value = this.currentLatex;
@@ -5508,11 +5421,6 @@ Dựa vào đồ thị, hàm số đồng biến trên các khoảng $(-\\infty;
           if (m) m.classList.add('hidden');
         }
       });
-
-      // 6. Initial Compile
-      setTimeout(() => {
-        this.compile(false);
-      }, 300);
 
       if (window.lucide) lucide.createIcons();
     },
@@ -5634,24 +5542,16 @@ Dựa vào đồ thị, hàm số đồng biến trên các khoảng $(-\\infty;
     },
 
     newDocument() {
-      if (confirm('Bạn có chắc chắn muốn tạo mới tài liệu?')) {
-        let cleanLatex = '';
-        if (this.templates && this.templates['blank_exam']) {
-          cleanLatex = extractPreambleFreeBody(this.templates['blank_exam'].latex);
-        } else if (this.templates && this.templates['ex_test_standard_exam']) {
-          cleanLatex = extractPreambleFreeBody(this.templates['ex_test_standard_exam'].latex);
-        } else {
-          cleanLatex = `\\begin{center}\n  \\textbf{\\large BÀI KIỂM TRA ĐỊNH KỲ MÔN TOÁN}\\\\\n  \\textit{Họ và tên: .................................................... Lớp: ................}\n\\end{center}\n\\vspace{0.4cm}\n\n\\begin{ex}\nNội dung câu hỏi thứ nhất soạn thảo theo chuẩn ex_test tại đây...\n\\choice\n{\\True Phương án A đúng}\n{Phương án B}\n{Phương án C}\n{Phương án D}\n\\begin{loigiai}\nLời giải chi tiết câu 1.\n\\end{loigiai}\n\\end{ex}\n`;
-        }
-        const editor = document.getElementById('composer-editor-input');
-        if (editor) {
-          editor.value = cleanLatex;
-          this.currentLatex = cleanLatex;
-          this.handleEditorInput();
-          this.compile(true);
-          showToast('Đã tạo mới tài liệu với mẫu ex_test tinh gọn!', 'success');
-        }
-      }
+      const editor = document.getElementById('composer-editor-input');
+      if (!editor) return;
+      if (editor.value.trim() && !confirm('Tạo tài liệu trống và thay thế nội dung đang soạn?')) return;
+      editor.value = '';
+      const title = document.getElementById('composer-doc-title');
+      title.value = title.defaultValue;
+      this.handleTitleChange(title.value);
+      this.handleEditorInput();
+      editor.focus();
+      showToast('Đã tạo tài liệu trống.', 'success');
     },
 
     toggleSolution() {
@@ -8048,6 +7948,10 @@ Dựa vào đồ thị, hàm số đồng biến trên các khoảng $(-\\infty;
       this.updateCharCount();
       this.updateLineCol();
 
+      if (!this.currentLatex.trim()) {
+        this.compile(false);
+        return;
+      }
       if (this.autoCompile) {
         const statusText = document.getElementById('composer-status-text');
         if (statusText) statusText.innerText = 'Đang đợi gõ...';
@@ -8059,7 +7963,7 @@ Dựa vào đồ thị, hàm số đồng biến trên các khoảng $(-\\infty;
     },
 
     handleTitleChange(newTitle) {
-      this.activeTitle = newTitle || 'Đề Thi Soạn Thảo';
+      this.activeTitle = newTitle.trim() || 'Đề thi chưa đặt tên';
       composerStorage.setItem('quesy_composer_title', this.activeTitle);
     },
 
@@ -8184,7 +8088,16 @@ Dựa vào đồ thị, hàm số đồng biến trên các khoảng $(-\\infty;
       this.handleEditorInput();
     },
 
-    loadTemplate(templateKey) {
+    async loadTemplate(templateKey) {
+      if (!this.templates[templateKey]) {
+        try {
+          const data = await apiJson('/composer/templates');
+          for (const template of data.templates) this.templates[template.id] = template;
+        } catch (err) {
+          showToast('Không tải được danh sách mẫu. ' + err.message, 'error');
+          return;
+        }
+      }
       const tmpl = this.templates[templateKey];
       if (!tmpl) return;
 
@@ -8210,6 +8123,12 @@ Dựa vào đồ thị, hàm số đồng biến trên các khoảng $(-\\infty;
     },
 
     async compile(force = false) {
+      clearTimeout(this.compileTimer);
+      if (!this.currentLatex.trim()) {
+        this.resetPdfPreview();
+        if (force) showToast('Nhập nội dung LaTeX để biên dịch.', 'info');
+        return;
+      }
       if (this.isCompiling) {
         this.compileQueued = true;
         return;
@@ -8277,7 +8196,7 @@ Dựa vào đồ thị, hàm số đồng biến trên các khoảng $(-\\infty;
         });
 
         const data = await res.json();
-        if (this.compileQueued && this.currentLatex !== compiledLatex) return;
+        if (!this.currentLatex.trim() || (this.compileQueued && this.currentLatex !== compiledLatex)) return;
         if (overlay) overlay.classList.add('hidden');
 
         if (this._compileProgressTimer) {
@@ -8316,7 +8235,7 @@ Dựa vào đồ thị, hàm số đồng biến trên các khoảng $(-\\infty;
           }
         }
       } catch (err) {
-        if (this.compileQueued && this.currentLatex !== compiledLatex) return;
+        if (!this.currentLatex.trim() || (this.compileQueued && this.currentLatex !== compiledLatex)) return;
         if (this._compileProgressTimer) {
           clearInterval(this._compileProgressTimer);
           this._compileProgressTimer = null;
@@ -8341,12 +8260,41 @@ Dựa vào đồ thị, hàm số đồng biến trên các khoảng $(-\\infty;
       }
     },
 
+    resetPdfPreview() {
+      this.pdfRenderGeneration++;
+      this.pdfUrl = null;
+      this.pdfDoc = null;
+      this.pdfPages = [];
+      this.pdfBaseViewports = [];
+      this.currentPage = 1;
+      this.totalPages = 1;
+      this.lastCompileError = null;
+      clearTimeout(this._renderTimer);
+      clearInterval(this._compileProgressTimer);
+      this._compileProgressTimer = null;
+      document.getElementById('composer-pdf-pages').replaceChildren();
+      document.getElementById('composer-pdf-empty').classList.remove('hidden');
+      document.getElementById('composer-pdf-scroll-container').classList.remove('hidden');
+      const iframe = document.getElementById('composer-pdf-iframe');
+      iframe.classList.add('hidden');
+      if (iframe.getAttribute('src') !== 'about:blank') iframe.src = 'about:blank';
+      document.getElementById('composer-compiling-overlay').classList.add('hidden');
+      document.getElementById('composer-error-drawer').classList.add('hidden');
+      document.getElementById('composer-page-current').textContent = '1';
+      document.getElementById('composer-page-total').textContent = '1';
+      document.getElementById('composer-compile-status').className =
+        'flex items-center space-x-1 px-2 py-0.5 rounded-full bg-slate-600/50 text-slate-200 text-[10px] font-semibold';
+      document.getElementById('composer-status-badge-text').textContent = 'Sẵn sàng';
+    },
+
+    pdfRenderGeneration: 0,
     pdfDoc: null,
     pdfPages: [],
     pdfBaseViewports: [],
     _renderTimer: null,
 
     async renderPdfDocument(pdfUrl) {
+      const generation = ++this.pdfRenderGeneration;
       const scrollContainer = document.getElementById('composer-pdf-scroll-container');
       const pagesContainer = document.getElementById('composer-pdf-pages');
       const emptyEl = document.getElementById('composer-pdf-empty');
@@ -8368,7 +8316,12 @@ Dựa vào đồ thị, hàm số đồng biến trên các khoảng $(-\\infty;
 
       try {
         const loadingTask = window.pdfjsLib.getDocument(pdfUrl);
-        this.pdfDoc = await loadingTask.promise;
+        const pdfDoc = await loadingTask.promise;
+        if (generation !== this.pdfRenderGeneration) {
+          await loadingTask.destroy();
+          return;
+        }
+        this.pdfDoc = pdfDoc;
         this.totalPages = this.pdfDoc.numPages || 1;
         this.currentPage = 1;
 
@@ -8413,7 +8366,8 @@ Dựa vào đồ thị, hàm số đồng biến trên các khoảng $(-\\infty;
         }
 
         for (let i = 1; i <= this.totalPages; i++) {
-          const page = await this.pdfDoc.getPage(i);
+          const page = await pdfDoc.getPage(i);
+          if (generation !== this.pdfRenderGeneration) return;
           this.pdfPages.push(page);
           const baseVp = page.getViewport({ scale: 1.0 });
           this.pdfBaseViewports.push(baseVp);
@@ -8448,6 +8402,7 @@ Dựa vào đồ thị, hàm số đồng biến trên các khoảng $(-\\infty;
 
         this.renderAllPages();
       } catch (err) {
+        if (generation !== this.pdfRenderGeneration) return;
         console.error('PDF.js loading failed, falling back to iframe:', err);
         if (iframe) {
           iframe.classList.remove('hidden');
@@ -8613,14 +8568,8 @@ Dựa vào đồ thị, hàm số đồng biến trên các khoảng $(-\\infty;
         const data = await res.json();
         if (res.ok && data.success) {
           showToast(data.message || `Đã lưu thành công ${data.total_saved} câu hỏi vào Ngân hàng!`, 'success');
-          const badge = document.getElementById('bank-count-badge');
-          if (badge && data.total_saved) {
-            const cur = parseInt(badge.textContent || '0', 10) || 0;
-            badge.textContent = cur + data.total_saved;
-          }
-          if (typeof fetchQuestionsFromDB === 'function') {
-            await fetchQuestionsFromDB(false);
-          }
+          if (state.currentTab === 'itembank') await fetchQuestionsFromDB();
+          else await refreshBankSummary();
         } else {
           showToast(data.message || 'Không tìm thấy câu hỏi phù hợp dạng \\textbf{Câu X.}', 'warning');
         }

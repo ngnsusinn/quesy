@@ -515,19 +515,20 @@ def sanitize_latex(text: str) -> str:
     # 0. Clean off any redundant \begin{center} and \end{center} tags
     s = re.sub(r'\\+(?:begin|end)\{center\}', '', s)
 
-    # 0. Extract and protect any \begin{tikzpicture} ... \end{tikzpicture} blocks
-    # TikZ code contains drawing commands and coordinates that must NOT be altered by math rules
-    tikz_blocks = []
-    def _protect_tikz(m):
-        raw_tikz = m.group(0).strip()
-        # Clean off any outer $$ if accidentally wrapped around tikzpicture
-        raw_tikz = re.sub(r'^\$\$?', '', raw_tikz).strip()
-        raw_tikz = re.sub(r'\$\$?$', '', raw_tikz).strip()
-        raw_tikz = re.sub(r'\\+(?:begin|end)\{center\}', '', raw_tikz).strip()
-        tikz_blocks.append(raw_tikz)
-        return f"__LATEX_TIKZ_BLOCK_{len(tikz_blocks) - 1}__"
+    # Preserve diagrams and text-mode tables, including math delimiters in their cells.
+    blocks = []
 
-    s = re.sub(r'\\?\$*\s*\\+begin\{tikzpicture\}[\s\S]*?\\+end\{tikzpicture\}\s*\\?\$*', _protect_tikz, s)
+    def protect_block(match):
+        blocks.append(match.group(0))
+        return f"__LATEX_DISPLAY_BLOCK_{len(blocks) - 1}__"
+
+    s = re.sub(r'\\begin\{(tikzpicture|tabular\*?)\}[\s\S]*?\\end\{\1\}', protect_block, s)
+    s = re.sub(
+        r'(?m)^[ \t]*(?:\$\$[ \t\r\n]*(__LATEX_DISPLAY_BLOCK_\d+__)[ \t\r\n]*\$\$'
+        r'|\\\[[ \t\r\n]*(__LATEX_DISPLAY_BLOCK_\d+__)[ \t\r\n]*\\\])[ \t]*$',
+        lambda match: match.group(1) or match.group(2),
+        s,
+    )
 
     # 1. Normalize block delimiters \[ ... \] to $$ ... $$
     s = re.sub(r'\\\[(.*?)\\\]', r'$$\1$$', s, flags=re.DOTALL)
@@ -535,11 +536,7 @@ def sanitize_latex(text: str) -> str:
     # 2. Normalize inline delimiters \( ... \) to $ ... $
     s = re.sub(r'\\\((.*?)\\\)', r'$\1$', s, flags=re.DOTALL)
 
-    # 3. Convert tabular to array and auto-wrap / auto-close array environments with $$
-    s = re.sub(r'\\begin\{tabular\}\s*(\{[^{}]*\})', r'$$\\begin{array}\1', s)
-    s = re.sub(r'\\end\{tabular\}', r'\\end{array}$$', s)
-
-    # Auto-close \begin{array}...\end{array} if opened with $$ but missing closing $$
+    # 3. Auto-close a math environment opened with $$ but missing closing $$.
     s = re.sub(
         r'(\$\$\s*\\begin\{(?:array|matrix|pmatrix|bmatrix|vmatrix|cases)\}[\s\S]*?\\end\{(?:array|matrix|pmatrix|bmatrix|vmatrix|cases)\})(?!\s*\$\$)',
         lambda m: m.group(1) + '$$',
@@ -651,8 +648,9 @@ def sanitize_latex(text: str) -> str:
         for idx, orig_text in enumerate(text_blocks):
             res = res.replace(f"__LATEX_TEXT_BLOCK_{idx}__", f"\\text{{{orig_text}}}")
 
-        # Fix double backslashes that were accidentally escaped (except linebreaks \\)
-        res = re.sub(r'\\\\([a-zA-Z]+)', r'\\\1', res)
+        # Matrix and array row breaks can be immediately followed by a command.
+        if r"\begin{" not in math_str:
+            res = re.sub(r'\\\\([a-zA-Z]+)', r'\\\1', res)
 
         # Clean multiple spaces inside formula
         res = re.sub(r'[ \t]+', ' ', res).strip()
@@ -700,9 +698,8 @@ def sanitize_latex(text: str) -> str:
     s = s.replace('$ $', '$$')
     s = re.sub(r'[ \t]{2,}', ' ', s)
 
-    # Restore protected TikZ blocks
-    for idx, raw_tikz in enumerate(tikz_blocks):
-        s = s.replace(f"__LATEX_TIKZ_BLOCK_{idx}__", raw_tikz)
+    for idx, block in enumerate(blocks):
+        s = s.replace(f"__LATEX_DISPLAY_BLOCK_{idx}__", block)
 
     return s.strip()
 

@@ -33,6 +33,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 # Workspace paths
 BASE_DIR = Path(__file__).resolve().parent.parent
 FRONTEND_STATIC_DIR = BASE_DIR / "frontend" / "static"
+KATEX_DIST_DIR = BASE_DIR / "node_modules" / "katex" / "dist"
 
 def initialize_local_database():
     init_db()
@@ -84,6 +85,8 @@ app.add_middleware(
 )
 
 # Public UI assets
+if KATEX_DIST_DIR.is_dir():
+    app.mount("/static/vendor/katex", StaticFiles(directory=KATEX_DIST_DIR), name="katex")
 if FRONTEND_STATIC_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(FRONTEND_STATIC_DIR)), name="static")
 

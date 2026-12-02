@@ -1,5 +1,5 @@
 // Quesy Service Worker with Network-First Strategy for Instant Updates & Offline Fallback
-const CACHE_NAME = 'quesy-cache-v2026.20';
+const CACHE_NAME = 'quesy-cache-v2026.21';
 const ASSETS_TO_CACHE = [
   '/',
   '/dashboard',
@@ -9,19 +9,19 @@ const ASSETS_TO_CACHE = [
   '/matrix',
   '/shuffler',
   '/grading',
-  '/static/style.css?v=3',
-  '/static/app.js?v=2.0.27',
+  '/static/style.css?v=4',
+  '/static/app.js?v=2.0.28',
   '/static/grading.js?v=4',
   '/static/admin.js?v=1',
   '/static/vendor/pdf.min.js',
   '/static/vendor/pdf.worker.min.js',
+  '/static/vendor/katex/katex.min.css',
+  '/static/vendor/katex/katex.min.js',
+  '/static/vendor/katex/contrib/auto-render.min.js',
   '/manifest.json'
 ];
 const PUBLIC_RESOURCES = [
   'https://cdn.tailwindcss.com/',
-  'https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css',
-  'https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js',
-  'https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js',
   'https://unpkg.com/lucide@latest',
   'https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js'
 ];
@@ -54,9 +54,8 @@ self.addEventListener('fetch', (event) => {
   // Only handle GET requests and skip API calls
   const url = new URL(event.request.url);
   const localAsset = url.origin === self.location.origin &&
-    (ASSETS_TO_CACHE.includes(url.pathname + url.search) || url.pathname.startsWith('/static/fonts/'));
-  const publicAsset = PUBLIC_RESOURCES.includes(url.href) ||
-    url.href.startsWith('https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/fonts/');
+    (ASSETS_TO_CACHE.includes(url.pathname + url.search) || url.pathname.startsWith('/static/fonts/') || url.pathname.startsWith('/static/vendor/katex/fonts/'));
+  const publicAsset = PUBLIC_RESOURCES.includes(url.href);
   if (event.request.method !== 'GET' || (!localAsset && !publicAsset)) {
     return;
   }

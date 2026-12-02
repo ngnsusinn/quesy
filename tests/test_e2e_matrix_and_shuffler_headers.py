@@ -112,10 +112,13 @@ def test_matrix_and_shuffler_headers_e2e():
             matrix_pane = page.locator("#tab-matrix")
             assert matrix_pane.is_visible(), "Tab matrix must be visible"
 
+            matrix_heading = matrix_pane.get_by_role("heading", name="Ma trận đề thi", exact=True)
+            assert matrix_heading.is_visible()
             matrix_card = page.locator("#tab-matrix .apple-card").first
             assert matrix_card.is_visible(), "Matrix configuration card must be visible"
-            mbox = matrix_card.bounding_box()
-            assert mbox["y"] < 120, f"Matrix card must sit right below top header (expected y < 120, got {mbox['y']})"
+            heading_box = matrix_pane.locator(".workspace-header").bounding_box()
+            gap = matrix_card.bounding_box()["y"] - heading_box["y"] - heading_box["height"]
+            assert 0 <= gap <= 24, f"Matrix card should follow the workspace header, got {gap}px"
 
             # Capture evidence 1
             proof1_path = evidence_dir / "01_matrix_header_clean_proof.png"
@@ -133,10 +136,13 @@ def test_matrix_and_shuffler_headers_e2e():
             shuffler_pane = page.locator("#tab-shuffler")
             assert shuffler_pane.is_visible(), "Tab shuffler must be visible"
 
+            shuffler_heading = shuffler_pane.get_by_role("heading", name="Sinh và trộn đề", exact=True)
+            assert shuffler_heading.is_visible()
             shuffler_banner = page.locator("#shuffler-header-banner")
             assert shuffler_banner.is_visible(), "Shuffler header banner must be visible"
-            sbox = shuffler_banner.bounding_box()
-            assert sbox["y"] < 120, f"Shuffler banner must sit right below top header (expected y < 120, got {sbox['y']})"
+            heading_box = shuffler_pane.locator(".workspace-header").bounding_box()
+            gap = shuffler_banner.bounding_box()["y"] - heading_box["y"] - heading_box["height"]
+            assert 0 <= gap <= 24, f"Shuffler card should follow the workspace header, got {gap}px"
 
             # Capture evidence 2
             proof2_path = evidence_dir / "02_shuffler_header_clean_proof.png"

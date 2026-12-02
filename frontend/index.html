@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="vi" class="h-full overflow-hidden bg-[#f5f5f7]">
+<html lang="vi" class="h-full overflow-hidden">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -25,17 +25,17 @@
           },
           colors: {
             brand: {
-              50: '#eef2ff',
-              100: '#e0e7ff',
-              200: '#c7d2fe',
-              300: '#a5b4fc',
-              400: '#818cf8',
-              500: '#6366f1',
-              600: '#4f46e5',
-              700: '#4338ca',
-              800: '#3730a3',
-              900: '#312e81',
-              950: '#1e1b4b',
+              50: '#eff6ff',
+              100: '#dbeafe',
+              200: '#bfdbfe',
+              300: '#93c5fd',
+              400: '#60a5fa',
+              500: '#3b82f6',
+              600: '#0071e3',
+              700: '#005cb9',
+              800: '#174785',
+              900: '#133665',
+              950: '#102340',
             },
             accent: {
               50: '#f0fdf4',
@@ -51,9 +51,9 @@
   </script>
 
   <!-- KaTeX CSS & JS with auto-render extension -->
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
-  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
-  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"></script>
+  <link rel="stylesheet" href="/static/vendor/katex/katex.min.css">
+  <script defer src="/static/vendor/katex/katex.min.js"></script>
+  <script defer src="/static/vendor/katex/contrib/auto-render.min.js"></script>
 
   <!-- Lucide Icons CDN -->
   <script src="https://unpkg.com/lucide@latest"></script>
@@ -62,12 +62,12 @@
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
 
   <!-- PDF.js for High-DPI Vector Canvas Preview & Synchronized Zoom -->
-  <script src="/static/vendor/pdf.min.js"></script>
+  <script defer src="/static/vendor/pdf.min.js"></script>
 
   <!-- Custom Stylesheet -->
-  <link rel="stylesheet" href="/static/style.css?v=3">
+  <link rel="stylesheet" href="/static/style.css?v=4">
 </head>
-<body class="h-full overflow-hidden flex flex-col font-sans text-slate-800 antialiased bg-[#f5f5f7] selection:bg-brand-500 selection:text-white">
+<body class="h-full overflow-hidden flex flex-col font-sans text-slate-800 antialiased selection:bg-brand-500 selection:text-white">
 
   <main id="auth-modal" class="auth-gate" aria-labelledby="auth-modal-title">
     <section class="auth-card apple-card">
@@ -116,17 +116,16 @@
 
   <!-- ================= TOP APP BAR (APPLE HIG UNIFIED TOOLBAR) ================= -->
   <header class="apple-header sticky top-0 shrink-0 z-40">
-    <div class="w-full px-4 sm:px-6 lg:px-8">
+    <div class="workspace-container app-header-container">
       <div class="app-toolbar">
         
         <!-- Logo & Branding -->
         <button type="button" class="app-brand flex items-center space-x-2.5" onclick="app.navigateTo('/')">
-          <div class="w-9 h-9 rounded-xl bg-gradient-to-tr from-brand-600 to-indigo-500 flex items-center justify-center text-white shadow-xs">
+          <div class="app-brand-logo">
             <i data-lucide="layers" class="w-5 h-5"></i>
           </div>
           <div class="flex items-center space-x-1.5">
             <span class="text-base sm:text-lg font-bold tracking-tight text-slate-900">Quesy</span>
-            <span class="px-1.5 py-0.2 text-[10px] font-semibold bg-black/[0.05] text-slate-600 rounded-md">2026</span>
           </div>
         </button>
 
@@ -146,7 +145,7 @@
           <button id="nav-btn-itembank" onclick="app.navigateTo('/bank')" class="tab-nav-btn">
             <i data-lucide="database" class="w-3.5 h-3.5"></i>
             <span>Ngân hàng câu hỏi</span>
-            <span id="bank-count-badge" class="ml-1 px-1.5 py-0.2 bg-black/[0.06] text-slate-700 rounded-full text-[10px] font-bold">12</span>
+            <span id="bank-count-badge" class="app-nav-count" hidden></span>
           </button>
           <button id="nav-btn-matrix" onclick="app.navigateTo('/matrix')" class="tab-nav-btn">
             <i data-lucide="grid" class="w-3.5 h-3.5"></i>
@@ -185,19 +184,21 @@
   </header>
 
   <!-- ================= MAIN VIEW CONTAINER ================= -->
-  <main id="main-scroll-view" class="flex-1 overflow-y-auto bg-[#f5f5f7]">
-    <div id="main-content-wrapper" class="w-full px-4 sm:px-6 lg:px-8 py-5 sm:py-6">
+  <main id="main-scroll-view" class="flex-1 overflow-y-auto">
+    <div id="main-content-wrapper" class="workspace-container">
 
       <!-- ================= TAB 1: DASHBOARD ================= -->
-      <section id="tab-dashboard" class="tab-pane hidden space-y-6">
+      <section id="tab-dashboard" class="tab-pane hidden space-y-5" aria-labelledby="dashboard-title">
 
         <!-- Apple HIG Page Header (Large Title + Actions) -->
-        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2">
-          <div>
-            <h1 class="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 mt-1">Tổng quan Khảo thí</h1>
-            <p class="text-xs text-slate-500 mt-0.5">Hệ thống quản lý, soạn thảo & số hóa đề thi thông minh</p>
+        <header class="workspace-header">
+          <div class="workspace-heading">
+            <span class="workspace-heading-icon" aria-hidden="true"><i data-lucide="layout-dashboard"></i></span>
+            <div>
+              <h1 id="dashboard-title" class="workspace-title">Tổng quan khảo thí</h1>
+            </div>
           </div>
-          <div class="flex items-center space-x-2">
+          <div class="workspace-actions">
             <button onclick="app.openQuickAction('composer')" class="btn-apple-primary">
               <i data-lucide="file-edit" class="w-4 h-4"></i>
               <span>Soạn đề LaTeX (AI)</span>
@@ -211,28 +212,28 @@
               <span>Xuất bản Đề thi</span>
             </button>
           </div>
-        </div>
+        </header>
 
         <!-- ================= TRUNG TÂM KHỞI CHẠY NHANH (QUICK ACTION LAUNCHPAD) ================= -->
         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           <!-- Card 1: Soạn Đề LaTeX AI 2026 -->
-          <div onclick="app.openQuickAction('composer')" class="apple-quick-card p-5 group cursor-pointer" title="Mở trực tiếp trình soạn thảo đề thi Quốc gia 2026">
+          <a href="/composer" onclick="event.preventDefault(); app.openQuickAction('composer')" class="apple-quick-card p-5 group cursor-pointer" title="Mở trình soạn thảo đề thi">
             <div class="flex items-center justify-between mb-3">
               <div class="w-10 h-10 rounded-xl bg-brand-50 text-brand-600 flex items-center justify-center transition-transform group-hover:scale-105">
                 <i data-lucide="file-edit" class="w-5 h-5"></i>
               </div>
-              <span class="px-2 py-0.5 text-[10px] font-bold rounded-full bg-brand-100 text-brand-700">MÃ ĐỀ 0101</span>
+              <span class="px-2 py-0.5 text-[10px] font-bold rounded-full bg-brand-100 text-brand-700">LaTeX</span>
             </div>
             <h3 class="font-bold text-sm text-slate-900 group-hover:text-brand-600 transition-colors">Soạn Đề LaTeX AI (2026)</h3>
-            <p class="mt-1 text-xs text-slate-500 leading-relaxed">Mở ngay đề thi chuẩn 22 câu (Mã 0101), xem trước PDF vector thời gian thực, AI Copilot trợ lý.</p>
+            <p class="mt-1 text-xs text-slate-500 leading-relaxed">Soạn đề bằng LaTeX, xem trước PDF và chỉnh sửa cùng AI Copilot.</p>
             <div class="mt-3 pt-2.5 border-t border-black/[0.04] flex items-center justify-between text-xs font-semibold text-brand-600">
               <span>Soạn đề ngay</span>
               <i data-lucide="arrow-right" class="w-3.5 h-3.5 transition-transform group-hover:translate-x-1"></i>
             </div>
-          </div>
+          </a>
 
           <!-- Card 2: Số Hóa Đề Thi AI -->
-          <div onclick="app.openQuickAction('digitize')" class="apple-quick-card p-5 group cursor-pointer" title="Nạp tệp đề thi PDF/Word/Ảnh để AI bóc tách">
+          <a href="/digitize" onclick="event.preventDefault(); app.openQuickAction('digitize')" class="apple-quick-card p-5 group cursor-pointer" title="Nạp tệp đề thi PDF/Word/Ảnh để AI bóc tách">
             <div class="flex items-center justify-between mb-3">
               <div class="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center transition-transform group-hover:scale-105">
                 <i data-lucide="scan-line" class="w-5 h-5"></i>
@@ -245,10 +246,10 @@
               <span>Nạp tệp đề thi</span>
               <i data-lucide="arrow-right" class="w-3.5 h-3.5 transition-transform group-hover:translate-x-1"></i>
             </div>
-          </div>
+          </a>
 
           <!-- Card 3: Thiết Lập Ma Trận 2D -->
-          <div onclick="app.openQuickAction('matrix')" class="apple-quick-card p-5 group cursor-pointer" title="Cấu hình ma trận phân bổ Bloom và YCCĐ">
+          <a href="/matrix" onclick="event.preventDefault(); app.openQuickAction('matrix')" class="apple-quick-card p-5 group cursor-pointer" title="Cấu hình ma trận phân bổ Bloom và YCCĐ">
             <div class="flex items-center justify-between mb-3">
               <div class="w-10 h-10 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center transition-transform group-hover:scale-105">
                 <i data-lucide="grid" class="w-5 h-5"></i>
@@ -261,10 +262,10 @@
               <span>Tạo ma trận</span>
               <i data-lucide="arrow-right" class="w-3.5 h-3.5 transition-transform group-hover:translate-x-1"></i>
             </div>
-          </div>
+          </a>
 
           <!-- Card 4: Sinh & Trộn Đề Hoán Vị -->
-          <div onclick="app.openQuickAction('shuffler')" class="apple-quick-card p-5 group cursor-pointer" title="Hoán vị các mã đề và xuất trọn bộ gói ấn phẩm ZIP">
+          <a href="/shuffler" onclick="event.preventDefault(); app.openQuickAction('shuffler')" class="apple-quick-card p-5 group cursor-pointer" title="Hoán vị các mã đề và xuất trọn bộ gói ấn phẩm ZIP">
             <div class="flex items-center justify-between mb-3">
               <div class="w-10 h-10 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center transition-transform group-hover:scale-105">
                 <i data-lucide="shuffle" class="w-5 h-5"></i>
@@ -277,7 +278,7 @@
               <span>Trộn & Xuất bản</span>
               <i data-lucide="arrow-right" class="w-3.5 h-3.5 transition-transform group-hover:translate-x-1"></i>
             </div>
-          </div>
+          </a>
         </div>
 
         <!-- ================= TIÊU ĐIỂM: ĐỀ THI MẪU TỐT NGHIỆP THPT 2026 (HERO BLUEPRINT) ================= -->
@@ -758,7 +759,19 @@
       </section>
 
       <!-- ================= TAB 2: SOẠN ĐỀ (AI LATEX WORKSPACE - 6:4 HORIZONTAL SPLIT) ================= -->
-      <section id="tab-composer" class="tab-pane hidden flex flex-col h-[calc(100vh-105px)] min-h-0 space-y-2 overflow-hidden">
+      <section id="tab-composer" class="tab-pane hidden flex flex-col min-h-0 overflow-hidden" aria-labelledby="composer-title">
+        <header class="workspace-header composer-workspace-header">
+          <div class="workspace-heading">
+            <span class="workspace-heading-icon" aria-hidden="true"><i data-lucide="file-edit"></i></span>
+            <div>
+              <h1 id="composer-title" class="workspace-title">Soạn đề</h1>
+            </div>
+          </div>
+          <label class="workspace-title-input">
+            <span>Tên tài liệu</span>
+            <input type="text" id="composer-doc-title" class="apple-input" value="Đề thi chưa đặt tên" maxlength="150" oninput="app.composer.handleTitleChange(this.value)">
+          </label>
+        </header>
         
         <!-- Main 2-Column Split View Workspace: 6:4 Horizontal Ratio (60% Left, 40% Right) -->
         <div id="composer-split-container" class="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden relative">
@@ -953,7 +966,7 @@
                   1
                 </div>
                 <!-- Textarea with bottom padding for floating bar -->
-                <textarea id="composer-editor-input" aria-label="Mã nguồn LaTeX" spellcheck="false" oninput="app.composer.handleEditorInput()" onscroll="app.composer.syncEditorScroll()" onkeydown="app.composer.handleEditorKey(event)" class="flex-1 h-full min-h-0 p-2.5 bg-transparent border-none resize-none focus:ring-0 text-[#d7dce5] text-[12px] leading-5 font-mono overflow-y-auto overflow-x-auto whitespace-pre outline-none pb-16"></textarea>
+                <textarea id="composer-editor-input" aria-label="Mã nguồn LaTeX" spellcheck="false" placeholder="Nhập mã LaTeX hoặc chọn mẫu trong menu Thêm…" oninput="app.composer.handleEditorInput()" onscroll="app.composer.syncEditorScroll()" onkeydown="app.composer.handleEditorKey(event)" class="flex-1 h-full min-h-0 p-2.5 bg-transparent border-none resize-none focus:ring-0 text-[#d7dce5] text-[12px] leading-5 font-mono overflow-y-auto overflow-x-auto whitespace-pre outline-none pb-16"></textarea>
 
                 <!-- Inline Diff Overlay on Editor (Ảnh 4 Style) -->
                 <div id="composer-inline-diff-overlay" class="hidden absolute left-12 right-4 z-20 pointer-events-auto rounded-lg border border-purple-500/50 bg-[#161b26]/95 shadow-2xl backdrop-blur-md overflow-hidden">
@@ -1237,8 +1250,8 @@
                     </button>
                   </div>
                   <!-- Status Badge -->
-                  <div id="composer-compile-status" class="flex items-center space-x-1 px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 text-[10px] font-semibold">
-                    <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
+                  <div id="composer-compile-status" class="flex items-center space-x-1 px-2 py-0.5 rounded-full bg-slate-600/50 text-slate-200 text-[10px] font-semibold">
+                    <span class="w-1.5 h-1.5 rounded-full bg-current"></span>
                     <span id="composer-status-badge-text">Sẵn sàng</span>
                   </div>
                   <span class="text-slate-600">|</span>
@@ -1269,7 +1282,7 @@
                   <div id="composer-pdf-empty" class="my-auto flex flex-col items-center justify-center text-slate-400 space-y-2 p-6 text-center">
                     <i data-lucide="file-text" class="w-12 h-12 stroke-[1.2] text-slate-400"></i>
                     <p class="text-xs font-semibold text-slate-600">Chưa có bản xem trước PDF</p>
-                    <p class="text-[11px] text-slate-400 max-w-xs">Bấm <strong class="text-[#0071e3]">BIÊN DỊCH</strong> ở góc dưới để tạo bản in PDF sắc nét với Tectonic XeTeX</p>
+                    <p class="text-[11px] text-slate-400 max-w-xs">Nhập mã LaTeX và chọn <strong class="text-brand-700">Biên dịch</strong> để xem PDF.</p>
                   </div>
                   <!-- PDF Pages Wrapper (Canvas elements are dynamically injected here) -->
                   <div id="composer-pdf-pages" class="flex flex-col items-center space-y-3 min-w-full w-fit mx-auto origin-top"></div>
@@ -1313,12 +1326,15 @@
 
       <!-- ================= TAB 3: ITEM BANK EXPLORER ================= -->
       <section id="tab-digitize" class="tab-pane hidden space-y-4" aria-labelledby="digitize-title">
-        <div class="flex flex-wrap items-end justify-between gap-3">
-          <div>
-            <h1 id="digitize-title" class="text-xl font-bold text-slate-900">Số hóa và hậu kiểm</h1>
-            <p id="studio-status-label" class="mt-1 text-sm text-slate-600" role="status" aria-live="polite"></p>
+        <header class="workspace-header">
+          <div class="workspace-heading">
+            <span class="workspace-heading-icon" aria-hidden="true"><i data-lucide="scan-text"></i></span>
+            <div>
+              <h1 id="digitize-title" class="workspace-title">Số hóa và hậu kiểm</h1>
+              <p id="studio-status-label" class="workspace-description" role="status" aria-live="polite"></p>
+            </div>
           </div>
-          <div class="flex flex-wrap items-end gap-2">
+          <div class="workspace-actions">
             <input type="file" id="studio-file-input" class="hidden" accept=".docx,.pdf,.png,.jpg,.jpeg,.webp,.txt" multiple onchange="app.handleFileSelect(event)">
             <input type="file" id="studio-add-file-input" class="hidden" accept=".png,.jpg,.jpeg,.webp" multiple onchange="app.handleAddMoreFiles(event)">
             <label class="text-xs font-semibold text-slate-700">
@@ -1333,7 +1349,7 @@
             <button id="btn-start-digitize" type="button" class="btn-apple-primary" onclick="app.startAIDigitize()" disabled>Bắt đầu số hóa</button>
             <button id="btn-reset-stage" type="button" class="btn-apple-secondary hidden" onclick="app.resetStagedFiles()">Đặt lại</button>
           </div>
-        </div>
+        </header>
 
         <div class="grid grid-cols-1 gap-4 lg:grid-cols-2">
           <section class="apple-card flex min-w-0 flex-col overflow-hidden" aria-labelledby="digitize-source-title">
@@ -1362,23 +1378,18 @@
                 <button id="btn-commit-to-bank" type="button" class="btn-apple-primary" onclick="app.commitExtractedToBank()" disabled>Lưu câu đã chọn</button>
               </div>
             </div>
-            <div id="studio-questions-container" class="min-h-[340px] max-h-[70vh] flex-1 space-y-3 overflow-y-auto bg-slate-50 p-3"></div>
+            <div id="studio-questions-container" class="digitize-question-list flex-1 space-y-3 p-3"></div>
           </section>
         </div>
       </section>
 
-      <section id="tab-itembank" class="tab-pane hidden space-y-4">
+      <section id="tab-itembank" class="tab-pane hidden space-y-4" aria-labelledby="bank-title">
 
-        <!-- Bank Stats & Distribution Overview Banner -->
-        <div id="bank-stats-banner" class="apple-card p-4 bg-gradient-to-r from-slate-50 via-white to-blue-50/30 border border-black/[0.06] flex flex-wrap items-center justify-between gap-3 text-xs">
-          <div class="flex items-center space-x-3">
-            <div class="w-8 h-8 rounded-xl bg-[#0071e3]/10 text-[#0071e3] flex items-center justify-center font-bold">
-              <i data-lucide="database" class="w-4 h-4"></i>
-            </div>
+        <header id="bank-stats-banner" class="workspace-header">
+          <div class="workspace-heading">
+            <span class="workspace-heading-icon" aria-hidden="true"><i data-lucide="database"></i></span>
             <div>
-              <div class="font-bold text-slate-900 text-sm flex items-center space-x-2">
-                <span>Ngân hàng Câu hỏi Khảo thí</span>
-              </div>
+              <h1 id="bank-title" class="workspace-title">Ngân hàng câu hỏi</h1>
             </div>
           </div>
 
@@ -1405,7 +1416,7 @@
               Câu hỏi chùm: <strong id="bank-stat-other" class="ml-1 text-slate-900 font-bold">0</strong>
             </span>
           </div>
-        </div>
+        </header>
 
         <!-- Unified Search & Quick Filter Card -->
         <div class="apple-card p-4 space-y-3.5">
@@ -1642,24 +1653,22 @@
       </section>
 
       <!-- ================= TAB 4: EXAM MATRIX BUILDER (HIERARCHICAL MULTI-TIER GRID) ================= -->
-      <section id="tab-matrix" class="tab-pane hidden space-y-5 relative pb-24">
-        
-        <!-- Matrix Top Configuration Card -->
-        <div class="apple-card p-5 space-y-4">
-          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-black/[0.06] pb-3">
+      <section id="tab-matrix" class="tab-pane hidden space-y-5 relative pb-24" aria-labelledby="matrix-title">
+        <header class="workspace-header">
+          <div class="workspace-heading">
+            <span class="workspace-heading-icon" aria-hidden="true"><i data-lucide="grid"></i></span>
             <div>
-              <h2 class="text-sm font-bold text-slate-900 flex items-center space-x-2">
-                <i data-lucide="grid" class="w-4 h-4 text-brand-600"></i>
-                <span>Ma trận đề thi</span>
-              </h2>
+              <h1 id="matrix-title" class="workspace-title">Ma trận đề thi</h1>
             </div>
-            <div class="flex items-center space-x-2">
+          </div>
+            <div class="workspace-actions">
               <button type="button" data-matrix-action onclick="app.saveMatrixConfig()" class="btn-apple-secondary py-1.5 px-3 text-xs font-semibold flex items-center space-x-1" disabled>
                 <i data-lucide="save" class="w-3.5 h-3.5"></i><span>Lưu ma trận</span>
               </button>
             </div>
-          </div>
+        </header>
 
+        <div class="apple-card p-5 space-y-4">
           <!-- General Parameters -->
           <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
             <div>
@@ -1825,15 +1834,17 @@
       </section>
 
       <!-- ================= TAB 5: EXAM GENERATOR & EXPORT ================= -->
-      <section id="tab-shuffler" class="tab-pane hidden space-y-6">
-
-        <div id="shuffler-header-banner" class="apple-card p-5 space-y-4">
-          <div>
-            <h2 class="flex items-center gap-2 text-lg font-bold text-slate-900">
-              <i data-lucide="shuffle" class="w-5 h-5 text-brand-600"></i> Sinh &amp; Trộn đề
-            </h2>
-            <p class="mt-1 text-sm text-slate-600">Chọn đề gốc có sẵn hoặc sinh đề mới từ ma trận đã lưu.</p>
+      <section id="tab-shuffler" class="tab-pane hidden space-y-5" aria-labelledby="shuffler-title">
+        <header class="workspace-header">
+          <div class="workspace-heading">
+            <span class="workspace-heading-icon" aria-hidden="true"><i data-lucide="shuffle"></i></span>
+            <div>
+              <h1 id="shuffler-title" class="workspace-title">Sinh và trộn đề</h1>
+              <p class="workspace-description">Chọn đề gốc có sẵn hoặc sinh đề mới từ ma trận đã lưu.</p>
+            </div>
           </div>
+        </header>
+        <div id="shuffler-header-banner" class="apple-card p-5 space-y-4">
           <div class="grid gap-4 md:grid-cols-2">
             <div class="space-y-2">
               <label for="shuffler-select-master-exam" class="block text-sm font-semibold text-slate-800">Đề gốc đã lưu</label>
@@ -1920,10 +1931,17 @@
       </section>
 
       <section id="tab-grading" class="tab-pane hidden space-y-4" aria-labelledby="grading-title">
+        <header class="workspace-header">
+          <div class="workspace-heading">
+            <span class="workspace-heading-icon" aria-hidden="true"><i data-lucide="clipboard-check"></i></span>
+            <div>
+              <h1 id="grading-title" class="workspace-title">Chấm thi</h1>
+              <p id="grading-status" class="workspace-description" role="status" aria-live="polite"></p>
+            </div>
+          </div>
+        </header>
         <div class="apple-card p-5">
-          <h1 id="grading-title" class="text-xl font-bold text-slate-900">Chấm thi</h1>
-          <p id="grading-status" class="text-sm mt-2" role="status" aria-live="polite"></p>
-          <div id="grading-controls" class="hidden space-y-4 mt-4">
+          <div id="grading-controls" class="hidden space-y-4">
             <div class="flex flex-wrap items-end gap-3">
               <div class="form-field">
                 <label for="grading-class">Lớp học</label>
@@ -2027,10 +2045,15 @@
         </div>
       </section>
 <section id="tab-admin" class="tab-pane hidden space-y-4" aria-labelledby="admin-title">
-  <div>
-    <h1 id="admin-title" class="text-xl font-bold">Quản trị</h1>
-    <p id="admin-status" class="mt-1 text-sm text-slate-700" role="status" aria-live="polite"></p>
-  </div>
+  <header class="workspace-header">
+    <div class="workspace-heading">
+            <span class="workspace-heading-icon" aria-hidden="true"><i data-lucide="settings"></i></span>
+            <div>
+              <h1 id="admin-title" class="workspace-title">Quản trị</h1>
+              <p id="admin-status" class="workspace-description" role="status" aria-live="polite"></p>
+            </div>
+          </div>
+  </header>
 
   <section class="apple-card p-4 space-y-3" aria-labelledby="admin-accounts-title">
     <h2 id="admin-accounts-title" class="font-bold">Tài khoản và quyền truy cập</h2>
@@ -2588,7 +2611,7 @@
   </div>
 
   <!-- Application Logic JS -->
-  <script src="/static/app.js?v=2.0.27"></script>
+  <script src="/static/app.js?v=2.0.28"></script>
   <script src="/static/grading.js?v=4"></script>
   <script src="/static/admin.js?v=1"></script>
 </body>

@@ -11,6 +11,7 @@ import json
 import base64
 import logging
 import mimetypes
+from html import escape
 from pathlib import Path
 from typing import List, Dict, Any, Optional, Tuple, Union
 
@@ -779,56 +780,43 @@ class AIProviderService:
         """Replaces {{FIGURE_X}} or {{TABLE_X}} tokens with verified LaTeX/TikZ or safe image fallback."""
         from backend.services.tikz_renderer import render_tikz_to_svg
 
-        fig_dict: Dict[str, Dict[str, Any]] = {str(f.get("id", "")): f for f in detected_figures if f.get("id")}
+        figures = {str(figure["id"]): figure for figure in detected_figures if figure.get("id")}
+        marker = re.compile(r"\{\{\s*((?:FIGURE|TABLE)_\d+)\s*\}\}|\[((?:FIGURE|TABLE)_\d+)\]")
+        replacements = {}
 
-        for q in questions:
-            stem = q.get("stem", "")
-            for fig_id, fig_info in fig_dict.items():
-                tags_to_check = [f"{{{{{fig_id}}}}}", f"[{fig_id}]", f"{{{{ {fig_id} }}}}"]
-                has_tag = any(tag in stem for tag in tags_to_check)
+        def replace_marker(match):
+            figure_id = match.group(1) or match.group(2)
+            figure = figures.get(figure_id)
+            if figure is None:
+                return match.group(0)
+            if figure_id not in replacements:
+                latex = figure_latex_map.get(figure_id, "").strip()
+                crop_url = figure.get("crop_url")
+                replacement = ""
+                if r"\begin{tikzpicture}" in latex:
+                    if render_tikz_to_svg(latex).get("success"):
+                        replacement = latex
+                elif r"\begin{array}" in latex:
+                    replacement = latex if latex.startswith(("$$", r"\[")) else "$$" + latex + "$$"
+                elif re.search(r"\\begin\{tabular\*?\}", latex):
+                    replacement = latex
+                if not replacement and crop_url:
+                    replacement = (
+                        f'<div class="crop-figure-fallback"><img src="{escape(crop_url)}"'
+                        f' alt="{escape(figure_id)}"></div>'
+                    )
+                replacements[figure_id] = replacement
+            replacement = replacements[figure_id]
+            return f"\n\n{replacement}\n\n" if replacement else match.group(0)
 
-                if has_tag:
-                    latex_code = figure_latex_map.get(str(fig_id), "").strip()
-                    replacement = ""
-
-                    # Verify TikZ code if it is a tikzpicture
-                    if "\\begin{tikzpicture}" in latex_code:
-                        render_res = render_tikz_to_svg(latex_code)
-                        if render_res.get("success"):
-                            replacement = f"\n\n{latex_code}\n\n"
-                        else:
-                            # Fallback to cropped image asset
-                            crop_url = str(fig_info.get("crop_url", ""))
-                            replacement = f'\n\n<div class="crop-figure-fallback my-3 text-center"><img src="{crop_url}" class="max-h-72 inline-block rounded border border-slate-200" alt="{fig_id}"/></div>\n\n'
-                    elif "\\begin{array}" in latex_code or "\\begin{tabular}" in latex_code:
-                        clean_arr = latex_code if latex_code.startswith("$$") else f"$${latex_code}$$"
-                        replacement = f"\n\n{clean_arr}\n\n"
-                    else:
-                        # Fallback to image tag
-                        crop_url = str(fig_info.get("crop_url", ""))
-                        if crop_url:
-                            replacement = f'\n\n<div class="crop-figure-fallback my-3 text-center"><img src="{crop_url}" class="max-h-72 inline-block rounded border border-slate-200" alt="{fig_id}"/></div>\n\n'
-
-                    if replacement:
-                        for tag in tags_to_check:
-                            stem = stem.replace(tag, replacement)
-
-            q["stem"] = stem
-
-            # Also check options
-            for opt in q.get("options", []):
-                opt_content = str(opt.get("content", ""))
-                for fig_id, fig_info in fig_dict.items():
-                    tags_to_check = [f"{{{{{fig_id}}}}}", f"[{fig_id}]"]
-                    for tag in tags_to_check:
-                        if tag in opt_content:
-                            latex_code = figure_latex_map.get(str(fig_id), "").strip()
-                            if latex_code:
-                                opt_content = opt_content.replace(tag, f" {latex_code} ")
-                            else:
-                                crop_url = str(fig_info.get("crop_url", ""))
-                                opt_content = opt_content.replace(tag, f'<img src="{crop_url}" class="inline-block max-h-36"/>')
-                    opt["content"] = opt_content
+        for question in questions:
+            for key in ("stem", "explanation"):
+                if question.get(key):
+                    question[key] = marker.sub(replace_marker, question[key])
+            for answer in [*question.get("options", []), *question.get("sub_statements", [])]:
+                for key in ("content", "explanation"):
+                    if answer.get(key):
+                        answer[key] = marker.sub(replace_marker, answer[key])
 
         return questions
 

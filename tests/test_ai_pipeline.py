@@ -132,6 +132,16 @@ def create_sample_docx(dest_path: Path, crop_svc: CropService) -> Path:
     return dest_path
 
 
+def test_sanitize_latex_preserves_math_next_to_tikz_and_in_tabular():
+    graph = r"\begin{tikzpicture}\draw (0,0) -- (1,1) node {$x$};\end{tikzpicture}"
+    table = r"\begin{tabular}{cc} Thời gian & $t$ \\ Giây & $3$ \end{tabular}"
+    result = sanitize_latex("\n".join(["$x^2$", graph, "$y^2$", table]))
+    assert result.splitlines()[0].replace(" ", "") == "$x^2$"
+    assert result.splitlines()[2].replace(" ", "") == "$y^2$"
+    assert graph in result
+    assert table in result
+
+
 def test_latex_converter():
     print("\n--- 1. Testing latex_converter.py ---")
 

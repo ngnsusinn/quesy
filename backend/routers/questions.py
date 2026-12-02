@@ -319,16 +319,19 @@ def create_question(payload: QuestionCreate, db: Session = Depends(get_db)):
 
 @router.get("/count")
 def get_questions_count(db: Session = Depends(get_db)):
-    total = db.query(Question).count()
-    single_choice = db.query(Question).filter(Question.item_format == "SINGLE_CHOICE").count()
-    true_false = db.query(Question).filter(Question.item_format == "TRUE_FALSE_GROUP").count()
-    short_answer = db.query(Question).filter(Question.item_format == "SHORT_ANSWER").count()
-    return {
-        "total": total,
-        "single_choice": single_choice,
-        "true_false": true_false,
-        "short_answer": short_answer
-    }
+    counts = {"total": 0, "approved": 0, "single_choice": 0, "true_false": 0, "short_answer": 0}
+    formats = {"SINGLE_CHOICE": "single_choice", "TRUE_FALSE_GROUP": "true_false", "SHORT_ANSWER": "short_answer"}
+    for group in db.aggregate(Question, [{
+        "$group": {"_id": {"format": "$question_type", "status": "$status"}, "count": {"$sum": 1}},
+    }]):
+        count = group["count"]
+        counts["total"] += count
+        if group["_id"].get("status") == "APPROVED":
+            counts["approved"] += count
+        key = formats.get(group["_id"].get("format"))
+        if key:
+            counts[key] += count
+    return counts
 
 
 @router.get("/{question_id}", response_model=QuestionOut)
