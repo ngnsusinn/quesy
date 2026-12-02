@@ -1057,16 +1057,15 @@ def test_matrix_hierarchical_multi_tier_grid_contract():
 
 
 def test_apple_select_ui_styling_and_html_select_coverage():
-    """Kiểm thử chuẩn thiết kế Apple Select UI và độ phủ toàn bộ thẻ <select>:
+    """Kiểm thử kiểu điều khiển dùng chung và độ phủ toàn bộ thẻ <select>:
     1. CSS Properties trong frontend/static/style.css:
        - Class .apple-select được định nghĩa với appearance: none; -webkit-appearance: none;
        - Bán kính góc theo chuẩn dùng chung cho ô nhập và nút.
        - Background custom SVG chevron arrow (data:image/svg+xml với polyline 6 9 12 15 18 9 và stroke %2364748b).
        - Phông chữ Inter dùng chung trong ứng dụng.
-       - Trạng thái hover (.apple-select:hover) và focus (.apple-select:focus) chuẩn Apple blue.
-    2. Độ phủ toàn bộ 19 thẻ <select> trong frontend/index.html:
-       - Có đúng 19 thẻ <select> trong giao diện.
-       - Toàn bộ 19 thẻ <select> đều áp dụng class 'apple-select'.
+       - Trạng thái hover và focus dùng chung với ô nhập.
+    2. Độ phủ của các thẻ <select> trong frontend/index.html:
+       - Toàn bộ thẻ <select> đều áp dụng class 'apple-select'.
        - Bộ lọc YCCĐ #bank-filter-yccd tuyệt đối không chứa class 'font-mono'.
        - Kiểm tra danh sách định danh bắt buộc: #matrix-param-time, các bộ lọc 6 tầng
          (#bank-filter-grade, #bank-filter-subject, #bank-filter-strand, #bank-filter-topic,
@@ -1086,14 +1085,14 @@ def test_apple_select_ui_styling_and_html_select_coverage():
     assert ".apple-select {" in css_content, "CSS phải định nghĩa class .apple-select"
     assert "appearance: none;" in css_content, ".apple-select phải có appearance: none;"
     assert "-webkit-appearance: none;" in css_content, ".apple-select phải có -webkit-appearance: none;"
-    assert "border-radius: var(--form-radius);" in css_content
-    assert "--form-radius: var(--control-radius);" in css_content
+    assert "border-radius: var(--control-radius);" in css_content
+    assert "--control-radius: 6px;" in css_content
     assert "data:image/svg+xml" in css_content, ".apple-select phải sử dụng custom SVG chevron arrow"
     assert "polyline points='6 9 12 15 18 9'" in css_content, "SVG chevron phải có tọa độ polyline 6 9 12 15 18 9"
     assert "%2364748b" in css_content, "SVG chevron phải có stroke slate-500 (%2364748b)"
-    assert "font-family: Inter, system-ui, sans-serif;" in css_content
-    assert ".apple-select:hover" in css_content, "CSS phải định nghĩa .apple-select:hover"
-    assert ".apple-select:focus" in css_content, "CSS phải định nghĩa .apple-select:focus"
+    assert "--font-sans: Inter, system-ui, sans-serif;" in css_content
+    assert ":is(.apple-input, .apple-select):hover" in css_content
+    assert ":is(input, select, textarea):focus-visible" in css_content
 
     # 2. Kiểm thử frontend/index.html
     html_path = Path("frontend/index.html")

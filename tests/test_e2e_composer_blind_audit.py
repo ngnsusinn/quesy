@@ -1,7 +1,7 @@
 """E2E Browser Blind Test & UI/UX Audit for Quesy Exam Composer.
 
 Validates:
-1. Scenario 1: Split View layout, dark code editor (#131722 / #141824), blue BIÊN DỊCH button (#0071e3) with haptic active:scale-[0.97].
+1. Scenario 1: Split view, dark code editor, and shared primary and secondary actions.
 2. Scenario 2: Load national exam template (Toán 2026 - Mã đề 0101), compile to PDF via PDF.js, verify 4 pages rendered and dynamic scroll page counter.
 3. Scenario 3: Image attachment in AI chat, thumbnail chip display, lightbox zoom view on click, and dismiss via Escape.
 4. Scenario 4: Visual Question Refactoring AI chat with attached image, top pending diff banner, inline diff overlay, Keep/Đồng ý one-click apply into editor preserving other questions.
@@ -141,7 +141,7 @@ Cho hình lập phương $ABCD.A'B'C'D'$. Vectơ nào song song với $\overrigh
             time.sleep(1.0)
 
             # =========================================================================
-            # KỊCH BẢN 1: Split View, Dark Editor, Blue BIÊN DỊCH button (#0071e3)
+            # KỊCH BẢN 1: Split View, Dark Editor, BIÊN DỊCH
             # =========================================================================
             print("[E2E AUDIT] Checking Scenario 1: Split View, Dark Editor, Blue BIÊN DỊCH button...")
             left_col = page.locator("#composer-left-col")
@@ -162,15 +162,14 @@ Cho hình lập phương $ABCD.A'B'C'D'$. Vectơ nào song song với $\overrigh
             compile_btn = page.locator("#composer-compile-btn")
             assert compile_btn.is_visible(), "Nút #composer-compile-btn phải hiển thị"
             compile_btn_class = compile_btn.get_attribute("class") or ""
-            assert "bg-[#0071e3]" in compile_btn_class, f"Nút BIÊN DỊCH phải có màu xanh dương #0071e3: {compile_btn_class}"
-            assert "active:scale-[0.97]" in compile_btn_class, f"Nút BIÊN DỊCH phải có phản hồi xúc giác active:scale-[0.97]: {compile_btn_class}"
+            assert "btn-apple-primary" in compile_btn_class.split()
             compile_btn_text = compile_btn.inner_text()
             assert "BIÊN DỊCH" in compile_btn_text, f"Nút phải có chữ BIÊN DỊCH: {compile_btn_text}"
 
             save_bank_btn = page.locator("#btn-composer-save-to-bank")
             assert save_bank_btn.is_visible(), "Nút LƯU NGÂN HÀNG phải hiển thị cạnh nút BIÊN DỊCH"
             save_bank_class = save_bank_btn.get_attribute("class") or ""
-            assert "active:scale-[0.97]" in save_bank_class, f"Nút LƯU NGÂN HÀNG phải có active:scale-[0.97]: {save_bank_class}"
+            assert "btn-apple-secondary" in save_bank_class.split()
 
             # Capture Screenshot 1
             ss1_path = evidence_dir / "01_composer_split_view_dark_editor.png"

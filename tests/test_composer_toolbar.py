@@ -13,7 +13,7 @@ def test_composer_bottom_toolbar_button_removal_and_layout():
     1. Nút '#composer-compile-partial-btn' ('⚡ CÂU HIỆN TẠI') đã bị loại bỏ hoàn toàn khỏi DOM.
     2. Chuỗi text 'CÂU HIỆN TẠI' tuyệt đối không còn xuất hiện trong frontend/index.html.
     3. Thanh công cụ đáy chứa chính xác 2 nút:
-       - '#composer-compile-btn' (BIÊN DỊCH) với class 'flex-1 py-2.5 px-4 bg-[#0071e3]'.
+       - '#composer-compile-btn' (BIÊN DỊCH) dùng nút chính của hệ thiết kế và chiếm phần chiều rộng còn lại.
        - '#btn-composer-save-to-bank' (LƯU NGÂN HÀNG).
     4. Cấu trúc HTML toàn bộ tệp frontend/index.html không có lỗi thẻ đóng mismatched/unclosed nào.
     """
@@ -50,7 +50,7 @@ def test_composer_bottom_toolbar_button_removal_and_layout():
     assert compile_btn_match is not None
     classes = compile_btn_match.group(1).split()
     assert "flex-1" in classes, "Nút #composer-compile-btn phải có class 'flex-1'"
-    assert "bg-[#0071e3]" in classes, "Nút #composer-compile-btn phải có class 'bg-[#0071e3]'"
+    assert "btn-apple-primary" in classes
 
     # 4. Kiểm tra toàn vẹn thẻ HTML
     class FullValidator(HTMLParser):

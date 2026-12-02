@@ -1,6 +1,6 @@
 """E2E Browser Blind Test for Assessment Dashboard Hub & Quick Action Launchpad.
 Validates:
-1. Top Header and macOS Segmented Navigation Tab.
+1. Workspace navigation.
 2. 4-Card Quick Action Launchpad (Composer 2026, Digitize AI, Matrix 2D, Shuffler ZIP).
 3. Featured 2026 National Exam Blueprint (Hero Showcase Card) with 1-click execution.
 4. National Invariant Compliance Monitor indicators.
@@ -110,10 +110,10 @@ def test_e2e_dashboard_hub_and_quick_launchpad():
             assert quick_cards.count() == 4, f"Must have exactly 4 quick action cards, found {quick_cards.count()}"
 
             # Verify card headers
-            assert "Soạn Đề LaTeX AI (2026)" in page.content()
-            assert "Số Hóa Đề Thi AI" in page.content()
-            assert "Thiết Lập Ma Trận 2D" in page.content()
-            assert "Sinh & Trộn Đề Hoán Vị" in page.content()
+            assert quick_cards.get_by_role("heading", name="Soạn Đề LaTeX AI (2026)").is_visible()
+            assert quick_cards.get_by_role("heading", name="Số Hóa Đề Thi AI").is_visible()
+            assert quick_cards.get_by_role("heading", name="Thiết Lập Ma Trận 2D").is_visible()
+            assert quick_cards.get_by_role("heading", name="Sinh & Trộn Đề Hoán Vị").is_visible()
 
             # 4. Check Featured 2026 Blueprint Card
             hero_card = page.locator(".apple-hero-card")

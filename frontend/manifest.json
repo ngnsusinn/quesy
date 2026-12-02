@@ -4,8 +4,8 @@
   "description": "Hệ thống Trợ lý Khảo thí & Ngân hàng Đề thi thông minh",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#f8fafc",
-  "theme_color": "#0071e3",
+  "background_color": "#f3f6fa",
+  "theme_color": "#16243a",
   "icons": [
     {
       "src": "/favicon.ico",

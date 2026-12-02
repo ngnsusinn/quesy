@@ -1737,8 +1737,7 @@ def test_composer_api_and_ui_configuration_integrity():
     index_html = (root / "frontend" / "index.html").read_text(encoding="utf-8")
     app_js = (root / "frontend" / "static" / "app.js").read_text(encoding="utf-8")
 
-    # BIÊN DỊCH button uses Apple HIG blue #0071e3
-    assert "#0071e3" in index_html
+    assert 'id="composer-compile-btn"' in index_html
     assert "BIÊN DỊCH" in index_html
 
     # Zoom percentage indicator
@@ -4766,22 +4765,18 @@ def test_composer_save_to_bank_thpt_2026_exam():
     assert data["counts"]["short_answer"] == 6
 
 
-def test_composer_html_and_js_thpt_2026_and_hig_compliance():
-    """Verify frontend/index.html and frontend/static/app.js comply with Apple HIG,
-    active:scale-[0.97], and 2026 exam template availability.
-    """
+def test_composer_html_and_js_thpt_2026_and_primary_action():
+    """Verify the shared primary action and 2026 exam template availability."""
     import re
     root = Path(__file__).parent.parent
     index_html = (root / "frontend" / "index.html").read_text(encoding="utf-8")
     app_js = (root / "frontend" / "static" / "app.js").read_text(encoding="utf-8")
 
-    # 1. BIÊN DỊCH button uses Apple HIG active:scale-[0.97]
+    # 1. BIÊN DỊCH uses the shared primary action.
     assert 'id="composer-compile-btn"' in index_html
     compile_btn_match = re.search(r'<button[^>]*id="composer-compile-btn"[^>]*class="([^"]*)"', index_html)
     assert compile_btn_match is not None
-    btn_class = compile_btn_match.group(1)
-    assert "bg-[#0071e3]" in btn_class, "Button must use #0071e3 blue"
-    assert "active:scale-[0.97]" in btn_class, "Button must use Emil Kowalski active:scale-[0.97]"
+    assert "btn-apple-primary" in compile_btn_match.group(1).split()
 
     # 2. Template thpt_2026_exam_0101 is registered in app.js
     assert "thpt_2026_exam_0101" in app_js

@@ -816,8 +816,8 @@
       document.title = TAB_TITLES[tabId];
     }
 
-    // Update Tab Buttons (macOS Segmented Control state)
-    const tabButtons = document.querySelectorAll('.app-nav .tab-nav-btn');
+    const appNav = document.querySelector('.app-nav');
+    const tabButtons = appNav.querySelectorAll('.tab-nav-btn');
     tabButtons.forEach((btn) => {
       btn.classList.remove('active');
       btn.removeAttribute('aria-current');
@@ -826,6 +826,13 @@
     if (activeBtn) {
       activeBtn.classList.add('active');
       activeBtn.setAttribute('aria-current', 'page');
+      if (appNav.scrollWidth > appNav.clientWidth) {
+        const navBounds = appNav.getBoundingClientRect();
+        const tabBounds = activeBtn.getBoundingClientRect();
+        if (tabBounds.left < navBounds.left || tabBounds.right > navBounds.right) {
+          appNav.scrollLeft += (tabBounds.left + tabBounds.right - navBounds.left - navBounds.right) / 2;
+        }
+      }
     }
 
     // Update Tab Panes
@@ -858,6 +865,7 @@
     // Refresh specific tab contents
     if (tabId === 'dashboard') {
       renderDashboard();
+      refreshDashboardMatrixCount();
       if (!state.bankSummary) refreshBankSummary();
     } else if (tabId === 'composer') {
       composer.init();
@@ -894,18 +902,28 @@
     const totalEl = document.getElementById('dash-metric-total');
     const approvedEl = document.getElementById('dash-metric-approved');
     const approvedCountEl = document.getElementById('dash-count-approved');
-    const matricesEl = document.getElementById('dash-metric-matrices');
     const variantsEl = document.getElementById('dash-metric-variants');
 
     totalEl.textContent = total?.toLocaleString('vi-VN') ?? '—';
     approvedEl.textContent = total === undefined ? '—' : (total ? Math.round(approved * 100 / total) : 0) + '%';
     approvedCountEl.textContent = approved === undefined ? '' : approved.toLocaleString('vi-VN') + ' câu';
-    if (matricesEl) matricesEl.innerText = (state.matrixConfig && state.matrixConfig.rows && state.matrixConfig.rows.length > 0) ? '8' : '8';
-    if (variantsEl) variantsEl.innerText = (state.shuffledVariants && state.shuffledVariants.variants && Object.keys(state.shuffledVariants.variants).length > 0) ? Object.keys(state.shuffledVariants.variants).length.toString() : '48';
+    variantsEl.textContent = Object.keys(state.shuffledVariants.variants).length.toLocaleString('vi-VN');
 
     renderKaTeX(document.getElementById('tab-dashboard'));
     if (window.lucide) {
       lucide.createIcons();
+    }
+  }
+
+  async function refreshDashboardMatrixCount() {
+    const count = document.getElementById('dash-metric-matrices');
+    const user = auth.user;
+    count.textContent = '—';
+    try {
+      const matrices = await apiJson('/matrices');
+      if (auth.user === user) count.textContent = matrices.length.toLocaleString('vi-VN');
+    } catch {
+      if (auth.user === user) count.textContent = '—';
     }
   }
 
@@ -1013,7 +1031,7 @@
                 <!-- Thumbnails Horizontal Scroller -->
                 <div class="flex items-center gap-2 overflow-x-auto pb-1 pt-0.5 no-scrollbar">
                   ${previews.map((p, i) => `
-                    <div onclick="app.selectStagedPreviewPage(${i})" class="shrink-0 flex flex-col items-center p-2 rounded-xl border transition-all cursor-pointer ${i === activeIdx ? 'ring-2 ring-[#0071E3] border-[#0071E3] bg-[#0071E3]/[0.05]' : 'border-black/[0.08] bg-slate-50 hover:bg-white'}">
+                    <div onclick="app.selectStagedPreviewPage(${i})" class="shrink-0 flex flex-col items-center p-2 rounded-xl border transition-all cursor-pointer ${i === activeIdx ? 'ring-2 ring-brand-600 border-brand-600 bg-brand-600/[0.05]' : 'border-black/[0.08] bg-slate-50 hover:bg-white'}">
                       <div class="flex items-center justify-between w-full text-[10px] font-bold text-slate-600 mb-1">
                         <span>Trang ${i + 1}</span>
                         ${!isProcessing ? `<button type="button" onclick="event.stopPropagation(); app.removeStagedPage(${i})" class="text-slate-400 hover:text-rose-600 p-0.5 rounded" title="Xóa trang này">✕</button>` : ''}
@@ -2509,7 +2527,7 @@
       } else {
         const isActive = p === currentPage;
         html += `
-          <button onclick="app.changeBankPage(${p})" class="w-7 h-7 rounded-lg font-bold text-xs transition-all cursor-pointer ${isActive ? 'bg-[#0071e3] text-white shadow-xs' : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'}">
+          <button onclick="app.changeBankPage(${p})" class="w-7 h-7 rounded-lg font-bold text-xs transition-all cursor-pointer ${isActive ? 'bg-brand-600 text-white shadow-xs' : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'}">
             ${p}
           </button>
         `;
@@ -2666,7 +2684,7 @@
           <p class="font-bold text-slate-800 text-sm">Không tìm thấy câu hỏi nào phù hợp</p>
           <p class="text-slate-500 max-w-md mx-auto">Vui lòng thử điều chỉnh lại từ khóa tìm kiếm hoặc các tiêu chí trong bộ lọc cây kiến thức.</p>
           <div>
-            <button onclick="app.resetAllBankFilters()" class="px-3.5 py-1.5 mt-2 bg-[#0071e3] hover:bg-[#0077ed] text-white font-semibold rounded-xl text-xs inline-flex items-center space-x-1 cursor-pointer transition-all">
+            <button onclick="app.resetAllBankFilters()" class="px-3.5 py-1.5 mt-2 bg-brand-600 hover:bg-brand-700 text-white font-semibold rounded-xl text-xs inline-flex items-center space-x-1 cursor-pointer transition-all">
               <i data-lucide="rotate-ccw" class="w-3.5 h-3.5"></i>
               <span>Đặt lại bộ lọc</span>
             </button>
@@ -2756,7 +2774,7 @@
               </span>
             </td>
             <td>
-              <span class="px-1.5 py-0.5 rounded bg-[#0071e3]/[0.08] text-[#0071e3] text-[10px] font-bold font-mono">
+              <span class="px-1.5 py-0.5 rounded bg-brand-600/[0.08] text-brand-600 text-[10px] font-bold font-mono">
                 ${q.learning_outcome_id || 'TOAN12'}
               </span>
             </td>
@@ -2771,7 +2789,7 @@
                 <button onclick="app.copyQuestionStem('${q.id}')" class="p-1 rounded hover:bg-slate-200 text-slate-600 transition-colors" title="Sao chép nội dung">
                   <i data-lucide="copy" class="w-3.5 h-3.5"></i>
                 </button>
-                <button onclick="app.openQuestionEditorModal('${q.id}')" class="p-1 rounded hover:bg-slate-200 text-[#0071e3] transition-colors" title="Chỉnh sửa câu hỏi">
+                <button onclick="app.openQuestionEditorModal('${q.id}')" class="p-1 rounded hover:bg-slate-200 text-brand-600 transition-colors" title="Chỉnh sửa câu hỏi">
                   <i data-lucide="edit-3" class="w-3.5 h-3.5"></i>
                 </button>
                 <button onclick="app.checkQuestionDuplicate('${q.id}')" class="p-1 rounded hover:bg-slate-200 text-teal-600 transition-colors" title="So khớp trùng lặp">
@@ -2808,12 +2826,12 @@
             <!-- Header: Code, Badges, Psychometrics -->
             <div class="flex flex-wrap items-center justify-between gap-2 border-b border-black/[0.06] pb-3 text-xs">
               <div class="flex flex-wrap items-center gap-2">
-                <span class="font-bold text-[#0071e3]">Câu ${globalIdx}</span>
+                <span class="font-bold text-brand-600">Câu ${globalIdx}</span>
                 <span class="font-mono font-bold text-slate-800 bg-black/[0.04] px-2 py-0.5 rounded-md text-xs">${q.code || ('Q-' + q.id)}</span>
                 <span class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold border ${cogColors[q.cognitive_level] || 'bg-slate-100'}">
                   ${cogLabels[q.cognitive_level] || q.cognitive_level}
                 </span>
-                <span class="px-2 py-0.5 rounded-md bg-[#0071e3]/[0.08] text-[#0071e3] text-[11px] font-bold border border-[#0071e3]/[0.15] font-mono">
+                <span class="px-2 py-0.5 rounded-md bg-brand-600/[0.08] text-brand-600 text-[11px] font-bold border border-brand-600/[0.15] font-mono">
                   ${q.learning_outcome_id || 'TOAN12'}
                 </span>
                 <span class="text-slate-500 text-[11px] font-medium">• ${formatLabels[q.item_format] || q.item_format}</span>
@@ -2881,7 +2899,7 @@
         if (q.explanation) {
           html += `
             <div class="pt-1">
-              <button onclick="app.toggleCardExplanation('${q.id}')" class="text-[#0071e3] hover:text-[#0077ed] font-semibold text-xs inline-flex items-center space-x-1 cursor-pointer transition-colors py-1">
+              <button onclick="app.toggleCardExplanation('${q.id}')" class="text-brand-600 hover:text-brand-700 font-semibold text-xs inline-flex items-center space-x-1 cursor-pointer transition-colors py-1">
                 <i data-lucide="${isExpExpanded ? 'chevron-up' : 'chevron-down'}" class="w-3.5 h-3.5"></i>
                 <span>${isExpExpanded ? 'Ẩn lời giải chi tiết' : 'Xem lời giải chi tiết'}</span>
               </button>
@@ -2891,7 +2909,7 @@
             html += `
               <div class="p-3 rounded-xl bg-blue-50/50 border border-blue-100 text-xs text-slate-700 mt-1.5 transition-all">
                 <div class="font-bold text-slate-800 mb-1 flex items-center space-x-1">
-                  <i data-lucide="book-open" class="w-3.5 h-3.5 text-[#0071e3]"></i>
+                  <i data-lucide="book-open" class="w-3.5 h-3.5 text-brand-600"></i>
                   <span>Lời giải chi tiết:</span>
                 </div>
                 ${formatStemForDisplay(q.explanation)}
@@ -3885,7 +3903,7 @@
         <div class="apple-card p-4 text-xs space-y-2.5">
           <div class="flex items-center justify-between">
             <div class="flex items-center space-x-2 flex-wrap gap-1">
-              <span class="font-bold text-[#0071E3] bg-[#0071E3]/[0.08] px-2 py-0.5 rounded-md border border-[#0071E3]/[0.15]">Câu ${idx + 1}</span>
+              <span class="font-bold text-brand-600 bg-brand-600/[0.08] px-2 py-0.5 rounded-md border border-brand-600/[0.15]">Câu ${idx + 1}</span>
               ${formatBadge}
               <span class="font-mono text-slate-500">${q.code || (q.id ? String(q.id).slice(0, 8) : '')}</span>
               <span class="font-mono text-[11px] text-slate-700 font-bold">${q.learning_outcome_id || ''}</span>
@@ -3915,7 +3933,7 @@
                       (o) => `
                     <div class="p-2.5 rounded-xl ${o.is_correct ? 'bg-emerald-50 text-emerald-900 font-bold border-emerald-300' : 'bg-black/[0.02] text-slate-700 border-black/[0.06]'} border flex items-center justify-between">
                       <div><strong>${o.label}.</strong> ${formatStemForDisplay(cleanOptionAnswer(o.content), true)}</div>
-                      ${o.is_fixed || isAnchorPhrase(o.content) ? '<span class="text-[9px] text-emerald-700 font-bold ml-1">[Neo D]</span>' : ''}
+                      ${o.is_fixed || isAnchorPhrase(o.content) ? '<span class="text-[10px] text-emerald-700 font-bold ml-1">[Neo D]</span>' : ''}
                     </div>
                   `
                     )
@@ -4021,7 +4039,7 @@
             </div>
           ` : c.item_format === 'TRUE_FALSE_GROUP' && c.sub_statements ? `
             <div class="space-y-1 text-[11px] pt-1">
-              <div class="text-[9px] font-bold text-indigo-700 bg-indigo-50 px-1.5 py-0.5 rounded border border-indigo-200">
+              <div class="text-[10px] font-bold text-indigo-700 bg-indigo-50 px-1.5 py-0.5 rounded border border-indigo-200">
                 Barem bậc thang QĐ 764: Đúng 1 ý = 0.1đ | Đúng 2 ý = 0.25đ | Đúng 3 ý = 0.5đ | Đúng 4 ý = 1.0đ
               </div>
               ${c.sub_statements.map(s => `
@@ -4161,7 +4179,7 @@
                       (o) => `
                     <div class="p-2 rounded-xl ${o.is_correct ? 'bg-emerald-50 text-emerald-900 border-emerald-300 font-bold' : 'bg-slate-50 text-slate-700'} border flex items-center justify-between">
                       <div><strong>${o.label}.</strong> ${formatStemForDisplay(cleanOptionAnswer(o.content), true)}</div>
-                      ${o.is_fixed || isAnchorPhrase(o.content) ? '<span class="text-[9px] text-emerald-700 font-bold ml-1">[Neo D]</span>' : ''}
+                      ${o.is_fixed || isAnchorPhrase(o.content) ? '<span class="text-[10px] text-emerald-700 font-bold ml-1">[Neo D]</span>' : ''}
                     </div>
                   `
                     )
@@ -4833,8 +4851,10 @@
         <div class="space-y-2">
           ${['A', 'B', 'C', 'D'].map((lbl, i) => `
             <div class="answer-edit-row flex items-center gap-2">
-              <input type="radio" name="q-correct-radio" aria-label="Phương án ${lbl} đúng" ${i === 0 ? 'checked' : ''} value="${lbl}" class="w-4 h-4 text-brand-600">
-              <span class="font-bold w-5">${lbl}.</span>
+              <label class="answer-choice-toggle">
+                <input type="radio" name="q-correct-radio" aria-label="Phương án ${lbl} đúng" ${i === 0 ? 'checked' : ''} value="${lbl}" class="w-4 h-4 text-brand-600">
+                <span aria-hidden="true">${lbl}.</span>
+              </label>
               <input type="text" id="q-opt-${lbl}" aria-label="Nội dung phương án ${lbl}" placeholder="Nội dung phương án ${lbl}" class="flex-1">
             </div>
           `).join('')}
@@ -4846,7 +4866,7 @@
         <div class="space-y-2">
           ${['a', 'b', 'c', 'd'].map((lbl, i) => `
             <div class="answer-edit-row flex items-center gap-2">
-              <label class="flex items-center space-x-1 cursor-pointer font-bold text-xs"><input type="checkbox" id="q-sub-true-${lbl}" aria-label="Ý ${lbl} đúng" class="w-4 h-4 text-emerald-600 rounded"> <span>Đúng</span></label>
+              <label class="answer-choice-toggle"><input type="checkbox" id="q-sub-true-${lbl}" aria-label="Ý ${lbl} đúng" class="w-4 h-4 text-emerald-600 rounded"> <span>Đúng</span></label>
               <span class="font-bold w-5">${lbl})</span>
               <input type="text" id="q-sub-${lbl}" aria-label="Phát biểu ý ${lbl}" placeholder="Phát biểu ý ${lbl}" class="flex-1">
             </div>
@@ -5971,7 +5991,7 @@ $y = -(x-2)^2 + 1 \\le 1$. Đạt được khi $x = 2$.
               <div class="min-w-0 flex-1">
                 <div class="flex items-center space-x-2">
                   <span class="font-bold text-slate-200 truncate font-sans text-xs">${titleEscaped}</span>
-                  ${isCurrent ? '<span class="px-1.5 py-0.2 rounded-full bg-purple-500/20 text-purple-300 text-[9px] font-bold">Hiện tại</span>' : ''}
+                  ${isCurrent ? '<span class="px-1.5 py-0.2 rounded-full bg-purple-500/20 text-purple-300 text-[10px] font-bold">Hiện tại</span>' : ''}
                 </div>
                 <div class="text-[10px] text-slate-400 mt-0.5 flex items-center space-x-2">
                   <span>${timeDisplay}</span>
