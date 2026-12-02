@@ -6,12 +6,12 @@ from tempfile import mkdtemp
 from typing import Annotated, List, Optional, Any, Dict
 from pydantic import BaseModel, Field, ConfigDict
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from fastapi.responses import FileResponse
 from starlette.background import BackgroundTask
 from sqlalchemy.orm import Session
 from backend.database import get_db
 from backend.config import EXPORTS_DIR
 from backend.models import MasterExam, MasterExamItem, ExamVariant, ExamVariantItem, Question, User
+from backend.services.downloads import generated_download
 from backend.services.auth_service import require_role
 from backend.services.matrix_solver import InsufficientInventoryError, solve_and_generate_master_exam
 from backend.services.shuffling_engine import (
@@ -446,8 +446,8 @@ def export_zip(
         if not zip_path.exists():
             raise HTTPException(status_code=500, detail="Failed to locate generated ZIP package")
 
-        return FileResponse(
-            path=str(zip_path),
+        return generated_download(
+            path=zip_path,
             filename=zip_path.name,
             media_type="application/zip",
             background=BackgroundTask(shutil.rmtree, temp_dir, ignore_errors=True),
@@ -502,8 +502,8 @@ def export_variant_pdf(
         logger.exception("Export PDF failed")
         raise HTTPException(status_code=500, detail=f"Không thể tạo PDF cho mã đề {variant_code}.") from e
 
-    return FileResponse(
-        path=str(pdf_path),
+    return generated_download(
+        path=pdf_path,
         filename=pdf_path.name,
         media_type="application/pdf",
         background=BackgroundTask(shutil.rmtree, temp_dir, ignore_errors=True),

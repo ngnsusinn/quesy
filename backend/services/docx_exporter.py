@@ -22,10 +22,12 @@ from backend.services.shuffling_engine import answer_key_rows, question_passage_
 
 logger = logging.getLogger("quesy.docx_exporter")
 
-STORAGE_EXPORTS_DIR = Path(__file__).resolve().parent.parent.parent / "storage" / "exports"
+from backend.config import STORAGE_DIR
+
+STORAGE_EXPORTS_DIR = STORAGE_DIR / "exports"
 STORAGE_EXPORTS_DIR.mkdir(parents=True, exist_ok=True)
 
-STORAGE_MATH_CACHE = Path(__file__).resolve().parent.parent.parent / "storage" / "math_cache"
+STORAGE_MATH_CACHE = STORAGE_DIR / "math_cache"
 STORAGE_MATH_CACHE.mkdir(parents=True, exist_ok=True)
 
 

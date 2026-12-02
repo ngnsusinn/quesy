@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy import func
 from sqlalchemy.orm import Session
-from backend.config import settings
+from backend.config import SERVERLESS, settings
 from backend.database import get_db
 from backend.models import AccountRevision, User
 from backend.services.auth_service import (
@@ -104,7 +104,10 @@ def get_me(current_user: User = Depends(get_current_active_user)):
 
 @router.get("/config")
 def auth_config():
-    return {"demo_accounts": settings.ENABLE_DEMO_ACCOUNTS}
+    config = {"demo_accounts": settings.ENABLE_DEMO_ACCOUNTS}
+    if SERVERLESS:
+        config["direct_uploads"] = True
+    return config
 
 
 @router.post("/logout")

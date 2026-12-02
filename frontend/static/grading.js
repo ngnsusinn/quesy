@@ -265,10 +265,21 @@ window.grading = (() => {
 
   async function scan(file) {
     const activeBook = book;
-    const body = new FormData();
-    body.append('file', file, file.name || 'phieu.jpg');
-    body.append('session_id', book.id);
-    const result = await request('/scan-omr', { method: 'POST', body });
+    const image = file.name ? file : new File([file], 'phieu.jpg', { type: file.type });
+    const staged = await app.uploadDirectly([image], 'omr');
+    if (activeBook !== book) return null;
+    let result;
+    if (staged) {
+      const { id, filename } = staged[0];
+      result = await request('/scan-omr-direct', {
+        method: 'POST', body: { upload_id: id, filename, session_id: activeBook.id }
+      });
+    } else {
+      const body = new FormData();
+      body.append('file', image);
+      body.append('session_id', activeBook.id);
+      result = await request('/scan-omr', { method: 'POST', body });
+    }
     return activeBook === book ? result : null;
   }
 
@@ -414,9 +425,18 @@ window.grading = (() => {
       if (!file) return;
       run(async () => {
         const current = generation;
-        const body = new FormData();
-        body.append('file', file);
-        const result = await request('/classrooms/' + path(el('class').value) + '/import', { method: 'POST', body });
+        const endpoint = '/classrooms/' + path(el('class').value) + '/import';
+        const staged = await app.uploadDirectly([file], 'roster');
+        if (current !== generation) return;
+        let result;
+        if (staged) {
+          const { id, filename } = staged[0];
+          result = await request(endpoint + '-direct', { method: 'POST', body: { upload_id: id, filename } });
+        } else {
+          const body = new FormData();
+          body.append('file', file);
+          result = await request(endpoint, { method: 'POST', body });
+        }
         if (current !== generation) return;
         if (book) await loadBook(book.id);
         status('Đã lưu ' + result.saved + ' học sinh.');

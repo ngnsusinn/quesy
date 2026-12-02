@@ -40,10 +40,16 @@ COPY --from=frontend-deps /usr/local/bin/node /usr/local/bin/node
 COPY --from=frontend-deps /app/node_modules /app/node_modules
 ENV PATH=/root/.local/bin:$PATH
 ENV PYTHONPATH=/app
+ENV MPLCONFIGDIR=/tmp/quesy-matplotlib
+ENV XDG_CONFIG_HOME=/tmp/quesy-config XDG_CACHE_HOME=/tmp/quesy-cache
 
 # Copy application code
-COPY . /app
+COPY backend /app/backend
+COPY frontend /app/frontend
+COPY scripts /app/scripts
+COPY start_server.py /app/start_server.py
+COPY storage/latex_packages /app/storage/latex_packages
 
 EXPOSE 8000
 
-CMD ["python", "-m", "uvicorn", "backend.main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["sh", "-c", "if [ \"${QUESY_SERVERLESS:-${VERCEL:-}}\" = 1 ]; then export PORT=${PORT:-80} FORWARDED_ALLOW_IPS='*'; fi; exec python -m uvicorn backend.main:app --host 0.0.0.0 --port \"${PORT:-8000}\""]

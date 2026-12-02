@@ -14,6 +14,7 @@ import os
 import shutil
 import logging
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import List, Optional, Tuple, Union
 
 import numpy as np
@@ -162,16 +163,18 @@ def _convert_docx_to_page_images(
         temp_pdf = out_dir / f"temp_{docx_path.stem}.pdf"
         temp_html.write_text(html_content, encoding="utf-8")
 
-        cmd = [
-            str(browser),
-            "--headless",
-            "--disable-gpu",
-            "--no-sandbox",
-            "--disable-dev-shm-usage",
-            f"--print-to-pdf={str(temp_pdf.resolve())}",
-            temp_html.resolve().as_uri()
-        ]
-        res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=25)
+        with TemporaryDirectory(prefix="quesy-chromium-", ignore_cleanup_errors=True) as profile:
+            cmd = [
+                str(browser),
+                "--headless",
+                f"--user-data-dir={profile}",
+                "--disable-gpu",
+                "--no-sandbox",
+                "--disable-dev-shm-usage",
+                f"--print-to-pdf={str(temp_pdf.resolve())}",
+                temp_html.resolve().as_uri()
+            ]
+            subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=25)
         if temp_pdf.exists() and temp_pdf.stat().st_size > 1000:
             doc = pymupdf.open(str(temp_pdf))
             pages = []

@@ -10,7 +10,11 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env")
 
 # Storage Directories
-STORAGE_DIR = BASE_DIR / "storage"
+SERVERLESS = os.getenv("QUESY_SERVERLESS", os.getenv("VERCEL", "")) == "1"
+OBJECT_BUCKET = os.getenv("QUESY_S3_BUCKET", "").strip()
+STORAGE_DIR = Path(os.getenv(
+    "QUESY_STORAGE_DIR", "/tmp/quesy" if SERVERLESS else str(BASE_DIR / "storage")
+)).resolve()
 UPLOADS_DIR = STORAGE_DIR / "uploads"
 ASSETS_DIR = STORAGE_DIR / "assets"
 EXPORTS_DIR = STORAGE_DIR / "exports"

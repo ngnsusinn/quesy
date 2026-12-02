@@ -12,6 +12,7 @@ import re
 import time
 import unicodedata
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from threading import Event
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -24,8 +25,11 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy.orm import Session
 
+from backend.config import SERVERLESS
 from backend.database import get_db
-from backend.models import Question, QuestionOption, SubStatement
+from backend.models import Question, QuestionOption, SubStatement, User
+from backend.services.auth_service import get_current_active_user
+from backend.services.object_storage import object_store
 from backend.services.composer_service import (
     STORAGE_COMPOSER_CACHE,
     TEMPLATES,
@@ -142,105 +146,82 @@ def count_pdf_pages(pdf_path: Path) -> int:
         return 1
 
 
+def compile_preview(latex: str, title: str, mode: str, doc_id: str, user_id: str, cached_time: int):
+    pdf_url = f"/api/v1/composer/pdf/{doc_id}.pdf"
+    store = object_store() if SERVERLESS else None
+    object_key = f"composer/{user_id}/{doc_id}.pdf"
+
+    def compile_to(path: Path):
+        success, error, elapsed = compile_latex_to_pdf(latex, path, title=title, mode=mode)
+        if not success:
+            return CompileResponse(success=False, pdf_url="", compile_time_ms=elapsed,
+                                   error=error, title=title, total_pages=1)
+        pages = count_pdf_pages(path)
+        if store:
+            store.put_file(object_key, path)
+        return CompileResponse(success=True, pdf_url=pdf_url, compile_time_ms=elapsed,
+                               title=title, total_pages=pages)
+
+    if store:
+        with TemporaryDirectory(prefix="quesy-composer-") as directory:
+            path = Path(directory) / f"{doc_id}.pdf"
+            if store.info(object_key):
+                store.download(object_key, path)
+                pages = count_pdf_pages(path)
+            else:
+                return compile_to(path)
+    else:
+        path = STORAGE_COMPOSER_CACHE / f"{doc_id}.pdf"
+        if not path.exists() or path.stat().st_size <= 1000:
+            return compile_to(path)
+        pages = count_pdf_pages(path)
+    return CompileResponse(success=True, pdf_url=pdf_url, compile_time_ms=cached_time,
+                           title=title, total_pages=pages)
+
+
 @router.post("/compile", response_model=CompileResponse, summary="Compile LaTeX code to PDF")
-def compile_latex_endpoint(req: CompileRequest):
-    """Compiles LaTeX source code into vector-crisp PDF with live preview."""
+def compile_latex_endpoint(req: CompileRequest, user: User = Depends(get_current_active_user)):
     clean_code = req.latex_code.strip()
     if not clean_code:
-        raise HTTPException(status_code=400, detail="Mã LaTeX không được để trống")
+        raise HTTPException(400, "Mã LaTeX không được để trống")
 
     mode = req.mode or ("loigiai" if req.show_solution else "dethi")
     full_latex = ensure_full_latex_document(clean_code, mode=mode, title=req.title, draft_mode=bool(req.draft_mode))
-
     code_hash = hashlib.md5((full_latex + req.title + mode).encode("utf-8")).hexdigest()
-    out_pdf = STORAGE_COMPOSER_CACHE / f"{code_hash}.pdf"
-
-    # If already compiled and cached on disk
-    if out_pdf.exists() and out_pdf.stat().st_size > 1000:
-        return CompileResponse(
-            success=True,
-            pdf_url=f"/api/v1/composer/pdf/{code_hash}.pdf",
-            compile_time_ms=12,
-            error=None,
-            title=req.title,
-            total_pages=count_pdf_pages(out_pdf),
-        )
-
-    success, err_msg, elapsed_ms = compile_latex_to_pdf(full_latex, out_pdf, title=req.title, mode=mode)
-
-    if not success:
-        return CompileResponse(
-            success=False,
-            pdf_url="",
-            compile_time_ms=elapsed_ms,
-            error=err_msg,
-            title=req.title,
-            total_pages=1,
-        )
-
-    return CompileResponse(
-        success=True,
-        pdf_url=f"/api/v1/composer/pdf/{code_hash}.pdf",
-        compile_time_ms=elapsed_ms,
-        error=None,
-        title=req.title,
-        total_pages=count_pdf_pages(out_pdf),
-    )
+    return compile_preview(full_latex, req.title, mode, code_hash, user.id, cached_time=12)
 
 
 @router.post("/compile-partial", response_model=CompileResponse, summary="Compile partial LaTeX snippet (e.g. single question)")
-def compile_partial_endpoint(req: PartialCompileRequest):
+def compile_partial_endpoint(req: PartialCompileRequest, user: User = Depends(get_current_active_user)):
     clean_code = req.snippet_code.strip()
     if not clean_code:
-        raise HTTPException(status_code=400, detail="Mã snippet không được để trống")
-    
+        raise HTTPException(400, "Mã snippet không được để trống")
+
     mode = req.mode or "dethi"
     full_latex = ensure_full_latex_document(clean_code, mode=mode, title=req.title, draft_mode=True)
-    
     if req.question_num and req.question_num > 1:
         offset_num = req.question_num - 1
-        full_latex = full_latex.replace(r'\begin{document}', r'\begin{document}' + f'\n\\setcounter{{ex}}{{{offset_num}}}\n', 1)
-    
+        begin = r"\begin{document}"
+        full_latex = full_latex.replace(begin, begin + f"\n\\setcounter{{ex}}{{{offset_num}}}\n", 1)
+
     code_hash = hashlib.md5((full_latex + req.title + mode + str(req.question_num)).encode("utf-8")).hexdigest()
-    out_pdf = STORAGE_COMPOSER_CACHE / f"{code_hash}.pdf"
-    
-    if out_pdf.exists() and out_pdf.stat().st_size > 1000:
-        return CompileResponse(
-            success=True,
-            pdf_url=f"/api/v1/composer/pdf/{code_hash}.pdf",
-            compile_time_ms=15,
-            error=None,
-            title=req.title,
-            total_pages=count_pdf_pages(out_pdf),
-        )
-        
-    success, err_msg, elapsed_ms = compile_latex_to_pdf(full_latex, out_pdf, title=req.title, mode=mode)
-    if not success:
-        return CompileResponse(
-            success=False,
-            pdf_url="",
-            compile_time_ms=elapsed_ms,
-            error=err_msg,
-            title=req.title,
-            total_pages=1,
-        )
-        
-    return CompileResponse(
-        success=True,
-        pdf_url=f"/api/v1/composer/pdf/{code_hash}.pdf",
-        compile_time_ms=elapsed_ms,
-        error=None,
-        title=req.title,
-        total_pages=count_pdf_pages(out_pdf),
-    )
+    return compile_preview(full_latex, req.title, mode, code_hash, user.id, cached_time=15)
 
 
 @router.get("/pdf/{doc_id}.pdf", summary="Stream compiled PDF for inline live preview")
-def get_compiled_pdf(doc_id: str):
-    """Serves the compiled PDF document inline for the right preview pane."""
+def get_compiled_pdf(doc_id: str, user: User = Depends(get_current_active_user)):
+    if not re.fullmatch(r"[a-f0-9]{32}", doc_id):
+        raise HTTPException(404, "Tài liệu PDF chưa được biên dịch hoặc đã hết hạn.")
+    if SERVERLESS:
+        store = object_store()
+        key = f"composer/{user.id}/{doc_id}.pdf"
+        if store.info(key):
+            return store.redirect(key, media_type="application/pdf")
+        raise HTTPException(404, "Tài liệu PDF chưa được biên dịch hoặc đã hết hạn.")
+
     pdf_path = STORAGE_COMPOSER_CACHE / f"{doc_id}.pdf"
     if not pdf_path.exists():
-        raise HTTPException(status_code=404, detail="Tài liệu PDF chưa được biên dịch hoặc đã hết hạn.")
+        raise HTTPException(404, "Tài liệu PDF chưa được biên dịch hoặc đã hết hạn.")
 
     return FileResponse(
         path=str(pdf_path),

@@ -1,5 +1,5 @@
 // Quesy Service Worker with Network-First Strategy for Instant Updates & Offline Fallback
-const CACHE_NAME = 'quesy-cache-v2026.18';
+const CACHE_NAME = 'quesy-cache-v2026.19';
 const ASSETS_TO_CACHE = [
   '/',
   '/dashboard',
@@ -10,8 +10,8 @@ const ASSETS_TO_CACHE = [
   '/shuffler',
   '/grading',
   '/static/style.css?v=3',
-  '/static/app.js?v=2.0.25',
-  '/static/grading.js?v=3',
+  '/static/app.js?v=2.0.26',
+  '/static/grading.js?v=4',
   '/static/admin.js?v=1',
   '/static/vendor/pdf.min.js',
   '/static/vendor/pdf.worker.min.js',

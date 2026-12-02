@@ -31,8 +31,9 @@ except ImportError:
 
 
 # Default base directory for storage assets
-PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
-DEFAULT_STORAGE_ASSETS = PROJECT_ROOT / "storage" / "assets"
+from backend.config import ASSETS_DIR
+
+DEFAULT_STORAGE_ASSETS = ASSETS_DIR
 
 
 class CropService:

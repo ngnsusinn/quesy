@@ -1,6 +1,7 @@
 from csv import Error as CsvError
 from io import BytesIO
 from typing import Annotated, Literal
+from uuid import UUID
 from zipfile import BadZipFile
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
@@ -23,6 +24,7 @@ from backend.services.excel_exporter import (
 )
 from backend.services.grading import grade_answers, gradebook_statistics, score_rank, snapshot_answer_keys
 from backend.services.omr_engine import draw_sheet, scan_sheet
+from backend.services.object_storage import read_staged_file
 
 router = APIRouter(prefix="/api/v1/grading", tags=["Grading"])
 Teacher = Annotated[User, Depends(require_role("TEACHER"))]
@@ -149,13 +151,29 @@ def upsert_student(classroom_id: str, payload: StudentInput, teacher: Teacher, d
     return save_roster(get_classroom(classroom_id, teacher, db), [payload], db)
 
 
+class DirectFileInput(BaseModel):
+    upload_id: UUID
+    filename: str = Field(min_length=1, max_length=255)
+
+
+@router.post("/classrooms/{classroom_id}/import-direct")
+def import_roster_direct(classroom_id: str, teacher: Teacher, db: Database, payload: DirectFileInput):
+    classroom = get_classroom(classroom_id, teacher, db)
+    data = read_staged_file(teacher.id, "roster", payload.upload_id, payload.filename)
+    return import_roster_data(classroom, db, payload.filename, data)
+
+
 @router.post("/classrooms/{classroom_id}/import")
 def import_roster(classroom_id: str, teacher: Teacher, db: Database, file: UploadFile = File(...)):
     classroom = get_classroom(classroom_id, teacher, db)
     data = file.file.read(5 * 1024 * 1024 + 1)
+    return import_roster_data(classroom, db, file.filename or "", data)
+
+
+def import_roster_data(classroom: Classroom, db: Session, filename: str, data: bytes):
     if len(data) > 5 * 1024 * 1024:
         raise HTTPException(413, "Tệp danh sách lớp vượt quá 5 MB.")
-    name = (file.filename or "").lower()
+    name = filename.lower()
     try:
         if name.endswith(".xlsx"):
             entries = parse_student_roster_xlsx(data)
@@ -327,12 +345,27 @@ def download_omr_sheet(teacher: Teacher):
     })
 
 
+class DirectScanInput(DirectFileInput):
+    session_id: str
+
+
+@router.post("/scan-omr-direct")
+def scan_answer_sheet_direct(teacher: Teacher, db: Database, payload: DirectScanInput):
+    session = get_session(payload.session_id, teacher, db)
+    data = read_staged_file(teacher.id, "omr", payload.upload_id, payload.filename)
+    return scan_answer_sheet_data(session, db, data)
+
+
 @router.post("/scan-omr")
 def scan_answer_sheet(
     teacher: Teacher, db: Database, session_id: str = Form(...), file: UploadFile = File(...),
 ):
     session = get_session(session_id, teacher, db)
     data = file.file.read(12 * 1024 * 1024 + 1)
+    return scan_answer_sheet_data(session, db, data)
+
+
+def scan_answer_sheet_data(session: GradingSession, db: Session, data: bytes):
     if len(data) > 12 * 1024 * 1024:
         raise HTTPException(413, "Ảnh phiếu vượt quá 12 MB.")
     try:

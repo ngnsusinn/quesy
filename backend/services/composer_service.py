@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import time
 import urllib.request
 import urllib.error
@@ -28,7 +29,9 @@ from backend.services.latex_converter import sanitize_latex, sanitize_latex_for_
 
 logger = logging.getLogger("quesy.composer_service")
 
-STORAGE_COMPOSER_CACHE = Path(__file__).resolve().parent.parent.parent / "storage" / "composer_cache"
+from backend.config import STORAGE_DIR
+
+STORAGE_COMPOSER_CACHE = STORAGE_DIR / "composer_cache"
 STORAGE_COMPOSER_CACHE.mkdir(parents=True, exist_ok=True)
 
 
@@ -1352,7 +1355,6 @@ def compile_with_tectonic(
     if not tectonic_bin:
         return False, "Không tìm thấy công cụ Tectonic trên hệ thống.", 0
 
-    import tempfile
     output_pdf = Path(output_pdf).resolve()
     output_pdf.parent.mkdir(parents=True, exist_ok=True)
 
@@ -1441,24 +1443,26 @@ def compile_latex_to_pdf_chromium(
         if not browser_bin:
             return False, "Không tìm thấy trình duyệt Chromium/Chrome trên hệ thống để biên dịch PDF.", 0
 
-        cmd = [
-            str(browser_bin),
-            "--headless",
-            "--disable-gpu",
-            "--allow-file-access-from-files",
-            "--no-sandbox",
-            "--disable-dev-shm-usage",
-            f"--print-to-pdf={str(output_pdf)}",
-            temp_html.resolve().as_uri()
-        ]
-        res = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=30,
-            encoding="utf-8",
-            errors="replace"
-        )
+        with tempfile.TemporaryDirectory(prefix="quesy-chromium-", ignore_cleanup_errors=True) as profile:
+            cmd = [
+                str(browser_bin),
+                "--headless",
+                f"--user-data-dir={profile}",
+                "--disable-gpu",
+                "--allow-file-access-from-files",
+                "--no-sandbox",
+                "--disable-dev-shm-usage",
+                f"--print-to-pdf={str(output_pdf)}",
+                temp_html.resolve().as_uri()
+            ]
+            res = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=30,
+                encoding="utf-8",
+                errors="replace"
+            )
         if temp_html.exists():
             temp_html.unlink()
 

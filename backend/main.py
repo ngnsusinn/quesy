@@ -1,20 +1,24 @@
 import logging
 from typing import Optional
 from contextlib import asynccontextmanager
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from fastapi import BackgroundTasks, FastAPI, UploadFile, File, Form, Depends, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from backend.config import SERVERLESS, STORAGE_DIR
+
 from backend.database import init_db, SessionLocal, get_db
-from backend.models import User
+from backend.models import AIDigitizeJob, User
 from backend.seed_data import seed_database
 from backend.routers import taxonomy, questions, digitize, matrix, exams, composer, auth, grading, admin
 from backend.services.auth_service import get_current_active_user
+from backend.services.hosted_jobs import router as jobs_router
+from backend.services.object_storage import IMAGE_TYPES, object_store, router as uploads_router
 from backend.services.admin_settings import load_service_profiles, reset_service_profiles, set_service_profiles
 
 # Configure logging
@@ -28,19 +32,20 @@ from fastapi.responses import FileResponse, Response
 
 # Workspace paths
 BASE_DIR = Path(__file__).resolve().parent.parent
-STORAGE_DIR = BASE_DIR / "storage"
 FRONTEND_STATIC_DIR = BASE_DIR / "frontend" / "static"
-
-STORAGE_DIR.mkdir(parents=True, exist_ok=True)
-FRONTEND_STATIC_DIR.mkdir(parents=True, exist_ok=True)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Application lifespan: initialize database tables and seed initial data."""
-    logger.info("Initializing Quesy database tables...")
-    init_db()
-    with SessionLocal() as db:
-        seed_database(db)
+    if SERVERLESS:
+        from backend.services.hosted_jobs import validate_hosted_settings
+
+        validate_hosted_settings()
+    else:
+        logger.info("Initializing Quesy database tables...")
+        init_db()
+        with SessionLocal() as db:
+            seed_database(db)
 
     yield
     logger.info("Quesy API shutting down...")
@@ -84,19 +89,33 @@ for router in (composer.router, digitize.router, exams.router):
     app.include_router(router, dependencies=service_required)
 app.include_router(auth.router)
 app.include_router(admin.router)
+app.include_router(uploads_router)
+app.include_router(jobs_router)
 
 
 @app.middleware("http")
 async def prevent_private_caching(request: Request, call_next):
     response = await call_next(request)
-    if request.url.path.startswith(("/api/v1/", "/storage/assets/")):
+    if request.url.path.startswith(("/api/v1/", "/storage/assets/", "/assets/")):
         response.headers["Cache-Control"] = "private, no-store"
     return response
 
 
+@app.api_route("/assets/{asset_path:path}", methods=["GET", "HEAD"],
+               dependencies=session_required, include_in_schema=False)
 @app.api_route("/storage/assets/{asset_path:path}", methods=["GET", "HEAD"],
                dependencies=session_required, name="storage_assets", include_in_schema=False)
-def get_storage_asset(asset_path: str):
+def get_storage_asset(asset_path: str, request: Request):
+    if SERVERLESS:
+        path = PurePosixPath(asset_path)
+        if path.is_absolute() or ".." in path.parts or path.suffix.lower() not in IMAGE_TYPES:
+            raise HTTPException(404, "Asset not found")
+        key = f"assets/{path.as_posix()}"
+        store = object_store()
+        if not store.info(key):
+            raise HTTPException(404, "Asset not found")
+        return store.redirect(key, method=request.method)
+
     root = (STORAGE_DIR / "assets").resolve()
     try:
         target = (root / asset_path).resolve()
@@ -129,7 +148,10 @@ async def direct_upload_endpoint(
 def health_check(db: Session = Depends(get_db)):
     """Health check endpoint to verify API and database readiness."""
     try:
-        db.execute(text("SELECT 1"))
+        if SERVERLESS:
+            db.execute(select(AIDigitizeJob.pipeline_mode).limit(1))
+        else:
+            db.execute(text("SELECT 1"))
     except SQLAlchemyError:
         raise HTTPException(503, "Cơ sở dữ liệu chưa sẵn sàng.")
     return {

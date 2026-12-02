@@ -4,6 +4,7 @@ import json
 import shutil
 import uuid
 from functools import partial
+from tempfile import TemporaryDirectory
 from html import escape
 from urllib.parse import quote
 from pathlib import Path
@@ -11,9 +12,14 @@ from typing import List, Optional, Any, Dict
 from pydantic import BaseModel, Field, ConfigDict
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, BackgroundTasks, status, Query
 from fastapi.responses import FileResponse, HTMLResponse
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from starlette.background import BackgroundTask
+from starlette.concurrency import run_in_threadpool
 from sqlalchemy import update
-from backend.config import settings
+from backend.config import ASSETS_DIR as STORAGE_ASSETS_DIR
+from backend.config import UPLOADS_DIR as STORAGE_UPLOADS_DIR
+from backend.config import SERVERLESS, settings
 from backend.database import get_db
 from backend.models import AIDigitizeJob, Question, QuestionOption, SubStatement, LearningOutcome, User
 from backend.services.ai_parser import process_digitize_job, process_digitize_job_2pass, parse_document_file
@@ -22,13 +28,15 @@ from backend.services.latex_converter import extract_and_convert_docx_content
 from backend.services.ai_provider_service import default_ai_provider_service
 from backend.services.admin_settings import selected_ai_service
 from backend.services.auth_service import get_current_active_user
+from backend.services.downloads import generated_download
+from backend.services.hosted_jobs import dispatch_job, hosted_upload_key
+from backend.services.object_storage import (
+    DIGITIZE_TYPES, IMAGE_TYPES, MIB, StagedFile, object_store, safe_filename, staged_object,
+)
 
 router = APIRouter(prefix="/api/v1/digitize", tags=["Digitize"])
 
-STORAGE_UPLOADS_DIR = Path(__file__).resolve().parent.parent.parent / "storage" / "uploads"
-STORAGE_UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
-STORAGE_ASSETS_DIR = Path(__file__).resolve().parent.parent.parent / "storage" / "assets"
-STORAGE_ASSETS_DIR.mkdir(parents=True, exist_ok=True)
+
 
 # In-memory thread-safe progress tracker for real-time frontend status updates
 JOB_PROGRESS: Dict[str, Dict[str, Any]] = {}
@@ -149,6 +157,117 @@ def render_tikz_endpoint(payload: RenderTikzRequest):
         error=res.get("error")
     )
 
+class DigitizeOptions(BaseModel):
+    pipeline_mode: str = "standard"
+    subject_id: Optional[str] = None
+    grade_id: Optional[str] = None
+
+
+class DirectDigitizeUpload(DigitizeOptions):
+    files: List[StagedFile] = Field(min_length=1, max_length=1000)
+
+
+def validate_upload(names: List[str], size: int, mode: str):
+    if not names:
+        raise HTTPException(400, "Vui lòng chọn ít nhất một tệp để tải lên.")
+    if mode not in {"standard", "test_2pass", "local"}:
+        raise HTTPException(422, "Chế độ số hóa không hợp lệ.")
+    if size > settings.MAX_UPLOAD_SIZE_MB * MIB:
+        raise HTTPException(413, f"Tổng dung lượng tệp vượt quá {settings.MAX_UPLOAD_SIZE_MB} MB.")
+    extensions = [Path(safe_filename(name)).suffix.lower() for name in names]
+    for name, extension in zip(names, extensions):
+        if extension not in DIGITIZE_TYPES:
+            raise HTTPException(400, f"Định dạng tệp không được hỗ trợ: '{name}'.")
+    multiple = len(names) > 1
+    if multiple and not all(extension in IMAGE_TYPES for extension in extensions):
+        raise HTTPException(400, "Chỉ có thể gửi nhiều tệp trong cùng lượt khi tất cả là ảnh.")
+    return (
+        f"{len(names)} trang ảnh đề thi" if multiple else safe_filename(names[0])[:255],
+        "images" if multiple else extensions[0][1:],
+    )
+
+
+def upload_result(job: AIDigitizeJob, mode: str, sync: bool = False):
+    return {
+        "job_id": job.id,
+        "filename": job.filename,
+        "status": "PROCESSING" if sync else "PENDING",
+        "file_type": job.file_type,
+        "pipeline_mode": mode,
+        "preview_url": f"/api/v1/digitize/jobs/{job.id}/preview",
+        "message": f"File uploaded successfully. AI digitization worker initiated ({mode}).",
+    }
+
+
+def create_hosted_upload(
+    db: Session, user: User, job_id: str, payload: DigitizeOptions, names: List[str], total_size: int, save,
+):
+    display_name, job_type = validate_upload(names, total_size, payload.pipeline_mode)
+    job = db.get(AIDigitizeJob, job_id)
+    if job is None:
+        keys = [
+            f"uploads/{job_id}/{index:04d}_page{Path(safe_filename(name)).suffix.lower()}"
+            if job_type == "images" else f"uploads/{job_id}{Path(safe_filename(name)).suffix.lower()}"
+            for index, name in enumerate(names, 1)
+        ]
+        job = AIDigitizeJob(
+            id=job_id, owner_id=user.id, filename=display_name, file_path=keys[0],
+            file_type=job_type, subject_id=payload.subject_id, grade_id=payload.grade_id,
+            status="PENDING", confidence_score=0.0, pipeline_mode=payload.pipeline_mode,
+            preview_manifest={
+                "pages": {Path(key).name: key for key in keys} if job_type == "images" else {},
+            },
+        )
+        db.add(job)
+        try:
+            db.flush()
+        except IntegrityError:
+            db.rollback()
+            job = db.get(AIDigitizeJob, job_id)
+            if job is None:
+                raise
+        else:
+            for index, key in enumerate(keys):
+                save(index, key)
+            db.commit()
+
+    if job.owner_id != user.id:
+        raise HTTPException(404)
+    if job.status == "PENDING":
+        dispatch_job(job.id)
+    return upload_result(job, job.pipeline_mode or payload.pipeline_mode)
+
+
+@router.post("/upload-direct", status_code=202)
+def upload_staged_documents(
+    payload: DirectDigitizeUpload, db: Session = Depends(get_db), user: User = Depends(get_current_active_user),
+):
+    store = object_store()
+    if not SERVERLESS or store is None:
+        raise HTTPException(404)
+    ids = [str(file.id) for file in payload.files]
+    if len(ids) != len(set(ids)):
+        raise HTTPException(422, "Danh sách tệp tải lên có mục trùng.")
+    names = [file.filename for file in payload.files]
+    job_id = str(uuid.uuid5(uuid.NAMESPACE_URL, json.dumps([
+        "quesy-digitize", user.id, ids, names, payload.pipeline_mode, payload.subject_id, payload.grade_id,
+    ], ensure_ascii=False)))
+    existing = db.get(AIDigitizeJob, job_id)
+    if existing is not None:
+        if existing.status == "PENDING":
+            dispatch_job(existing.id)
+        return upload_result(existing, existing.pipeline_mode or payload.pipeline_mode)
+    staged = [staged_object(store, user.id, "digitize", file) for file in payload.files]
+
+    def save(index, key):
+        source, info = staged[index]
+        store.copy_upload(source, key, info["ETag"])
+
+    return create_hosted_upload(
+        db, user, job_id, payload, names, sum(info["ContentLength"] for _, info in staged), save,
+    )
+
+
 @router.post("/upload", status_code=status.HTTP_202_ACCEPTED)
 async def upload_document(
     background_tasks: BackgroundTasks,
@@ -157,51 +276,30 @@ async def upload_document(
     subject_id: Optional[str] = Form(None),
     grade_id: Optional[str] = Form(None),
     pipeline_mode: str = Form("standard"),
-    sync: bool = Form(False),  # Option to run synchronously if testing
+    sync: bool = Form(False),
     db: Session = Depends(get_db),
-    user: User = Depends(get_current_active_user)
+    user: User = Depends(get_current_active_user),
 ):
-    """Upload DOCX/PDF/Image or multiple image pages, create AIDigitizeJob, trigger AI parsing worker.
-    POST /api/v1/digitize/upload
-    """
-    uploaded_files: List[UploadFile] = []
-    if files:
-        uploaded_files.extend([f for f in files if f and f.filename])
-    elif file and file.filename:
-        uploaded_files.append(file)
-
-    if not uploaded_files:
-        raise HTTPException(
-            status_code=400,
-            detail="Vui lòng chọn ít nhất một tệp (.docx, .pdf, .png, .jpg, .jpeg, .webp) để tải lên."
-        )
-    if pipeline_mode not in {"standard", "test_2pass", "local"}:
-        raise HTTPException(422, "Chế độ số hóa không hợp lệ.")
-    if sum(f.size or 0 for f in uploaded_files) > settings.MAX_UPLOAD_SIZE_MB * 1024 * 1024:
-        raise HTTPException(413, f"Tổng dung lượng tệp vượt quá {settings.MAX_UPLOAD_SIZE_MB} MB.")
-
-    # Validate extensions
-    allowed = ["docx", "doc", "pdf", "png", "jpg", "jpeg", "webp", "txt"]
-    for f in uploaded_files:
-        f_ext = Path(f.filename or "").suffix.lower().replace(".", "")
-        if f_ext not in allowed:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Định dạng tệp không được hỗ trợ: '{f.filename}'. Hỗ trợ: .docx, .doc, .pdf, .png, .jpg, .jpeg, .webp"
-            )
-
+    """Upload a document or a batch of image pages and start digitization."""
+    uploaded_files = [f for f in (files or ([file] if file else [])) if f.filename]
+    names = [f.filename for f in uploaded_files]
+    sizes = [f.size or 0 for f in uploaded_files]
+    display_name, job_type = validate_upload(names, sum(sizes), pipeline_mode)
     primary_file = uploaded_files[0]
-    primary_ext = Path(primary_file.filename or "").suffix.lower().replace(".", "")
+    is_multi_image = job_type == "images"
 
-    is_multi_image = len(uploaded_files) > 1 and all(
-        Path(f.filename or "").suffix.lower().replace(".", "") in ["png", "jpg", "jpeg", "webp"]
-        for f in uploaded_files
-    )
-    if len(uploaded_files) > 1 and not is_multi_image:
-        raise HTTPException(400, "Chỉ có thể gửi nhiều tệp trong cùng lượt khi tất cả là ảnh.")
+    if SERVERLESS:
+        if sync:
+            raise HTTPException(422, "Số hóa chạy qua hàng đợi trên Vercel.")
+        store = object_store()
 
-    display_name = f"{len(uploaded_files)} trang ảnh đề thi" if is_multi_image else (primary_file.filename or "unknown")
-    job_type = "images" if is_multi_image else primary_ext
+        def save(index, key):
+            store.put_stream(key, uploaded_files[index].file)
+
+        payload = DigitizeOptions(pipeline_mode=pipeline_mode, subject_id=subject_id, grade_id=grade_id)
+        return await run_in_threadpool(
+            create_hosted_upload, db, user, str(uuid.uuid4()), payload, names, sum(sizes), save,
+        )
 
     # Create job in database
     job = AIDigitizeJob(
@@ -255,15 +353,7 @@ async def upload_document(
     else:
         background_tasks.add_task(worker_fn, job.id)
 
-    return {
-        "job_id": job.id,
-        "filename": job.filename,
-        "status": "PROCESSING" if sync else "PENDING",
-        "file_type": job.file_type,
-        "pipeline_mode": pipeline_mode,
-        "preview_url": f"/api/v1/digitize/jobs/{job.id}/preview",
-        "message": f"File uploaded successfully. AI digitization worker initiated ({pipeline_mode})."
-    }
+    return upload_result(job, pipeline_mode, sync)
 
 
 @router.post("/upload-test", status_code=status.HTTP_202_ACCEPTED)
@@ -298,6 +388,15 @@ def get_cropped_asset(filename: str):
     """Serves cropped diagram/table asset images generated by 2-Pass pipeline.
     GET /api/v1/digitize/assets/:filename
     """
+    if SERVERLESS:
+        if Path(filename).suffix.lower() not in IMAGE_TYPES or safe_filename(filename) != filename:
+            raise HTTPException(404)
+        store = object_store()
+        key = f"assets/{filename}"
+        if not store.info(key):
+            raise HTTPException(404)
+        return store.redirect(key)
+
     target = STORAGE_ASSETS_DIR / filename
     if not target.exists():
         raise HTTPException(status_code=404, detail=f"Asset not found: {filename}")
@@ -329,12 +428,23 @@ def get_job_status(job_id: str, db: Session = Depends(get_db),
     preview_images: List[str] = []
     job_p = Path(job.file_path)
     parent_d = job_p.parent
-    if parent_d.name == job.id and parent_d.exists():
+    manifest = job.preview_manifest or {}
+    remote_key = hosted_upload_key(job.file_path) if SERVERLESS else None
+    if remote_key:
+        files = manifest.get("pages", {})
+        if not manifest and job.file_type == "images":
+            store = object_store()
+            prefix = f"uploads/{job.id}/"
+            files = {key.removeprefix(prefix): key for key, _ in store.objects(prefix)}
+        preview_images = [
+            f"/api/v1/digitize/jobs/{job.id}/files/{quote(name, safe='')}" for name in sorted(files)
+        ]
+    elif parent_d.name == job.id and parent_d.exists():
         for f in sorted(parent_d.glob("*.*")):
             if f.suffix.lower() in [".png", ".jpg", ".jpeg", ".webp"]:
                 preview_images.append(f"/api/v1/digitize/jobs/{job.id}/files/{quote(f.name, safe='')}")
 
-    total_pages = 1
+    total_pages = manifest.get("total", 1)
     if preview_images:
         total_pages = len(preview_images)
     elif job.file_type.lower() == "pdf" and job_p.exists():
@@ -345,8 +455,10 @@ def get_job_status(job_id: str, db: Session = Depends(get_db),
         except Exception:
             total_pages = 1
 
-    prog = JOB_PROGRESS.get(job.id, {})
-    mode = prog.get("pipeline_mode", "standard")
+    prog = JOB_PROGRESS.get(job.id, {}) if remote_key is None else {
+        "percent": job.progress_percent, "stage": job.progress_stage,
+    }
+    mode = job.pipeline_mode or prog.get("pipeline_mode", "standard")
     provenance = extracted_list[0] if extracted_list and isinstance(extracted_list[0], dict) else {}
     mode = provenance.get("_pipeline_mode", mode)
     active_ai = selected_ai_service(default_ai_provider_service)
@@ -355,17 +467,19 @@ def get_job_status(job_id: str, db: Session = Depends(get_db),
         provider = active_ai.provider if mode != "local" and active_ai.is_configured() else "local_fallback"
 
     detected_figures = []
-    for asset_f in sorted(STORAGE_ASSETS_DIR.glob(f"crop_{job.id}_*.*")):
-        detected_figures.append({
-            "filename": asset_f.name,
-            "url": f"/api/v1/digitize/assets/{asset_f.name}"
-        })
+    figures = manifest.get("figures", []) if remote_key else [
+        path.name for path in sorted(STORAGE_ASSETS_DIR.glob(f"crop_{job.id}_*.*"))
+    ]
+    for name in figures:
+        detected_figures.append({"filename": name, "url": f"/api/v1/digitize/assets/{name}"})
 
     # Retrieve live progress metrics
     default_pct = 100 if job.status == "EXTRACTED" else (0 if job.status == "PENDING" else 45)
-    progress_percent = prog.get("percent", default_pct)
+    progress_percent = prog.get("percent")
+    if progress_percent is None:
+        progress_percent = default_pct
     default_stg = "Hoàn tất bóc tách!" if job.status == "EXTRACTED" else ("Đang xử lý đề thi..." if job.status == "PROCESSING" else "Chờ xử lý")
-    progress_stage = prog.get("stage", default_stg)
+    progress_stage = prog.get("stage") or default_stg
 
     return DigitizeJobResponse(
         id=job.id,
@@ -400,10 +514,25 @@ def preview_job_document(job_id: str, db: Session = Depends(get_db),
     """
     job = get_owned_job(db, job_id, user)
 
+    remote_key = hosted_upload_key(job.file_path) if SERVERLESS else None
+    if remote_key:
+        store = object_store()
+        if not store.info(remote_key):
+            raise HTTPException(404, "Không tìm thấy tài liệu.")
+        if Path(remote_key).suffix.lower() not in {".doc", ".docx"}:
+            return store.redirect(remote_key)
+        with TemporaryDirectory(prefix="quesy-preview-") as directory:
+            file_p = Path(directory) / Path(remote_key).name
+            store.download(remote_key, file_p)
+            return render_document_preview(job, file_p)
+
     file_p = Path(job.file_path)
     if not file_p.is_file():
         raise HTTPException(status_code=404, detail="Uploaded file not found on disk")
+    return render_document_preview(job, file_p)
 
+
+def render_document_preview(job, file_p: Path):
     ext = job.file_type.lower().replace(".", "")
 
     if ext == "pdf":
@@ -445,7 +574,7 @@ def preview_job_document(job_id: str, db: Session = Depends(get_db),
 <html lang="vi">
 <head>
   <meta charset="utf-8">
-  <title>{job.filename or 'Xem trước đề thi Word'}</title>
+  <title>{escape(job.filename or 'Xem trước đề thi Word')}</title>
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {{delimiters: [{{left: '$', right: '$', display: false}}, {{left: '$$', right: '$$', display: true}}]}});"></script>
@@ -477,6 +606,17 @@ def serve_job_file(job_id: str, filename: str, db: Session = Depends(get_db),
                    user: User = Depends(get_current_active_user)):
     """Serve a page image from the requesting user's digitization."""
     job = get_owned_job(db, job_id, user)
+    if SERVERLESS and hosted_upload_key(job.file_path):
+        if Path(filename).suffix.lower() not in IMAGE_TYPES or safe_filename(filename) != filename:
+            raise HTTPException(404)
+        key = (job.preview_manifest or {}).get("pages", {}).get(filename)
+        if not key and job.file_type == "images":
+            key = f"uploads/{job.id}/{filename}"
+        store = object_store()
+        if not key or not store.info(key):
+            raise HTTPException(404, "Không tìm thấy ảnh trang.")
+        return store.redirect(key)
+
     source = Path(job.file_path).resolve()
     root = STORAGE_UPLOADS_DIR.resolve()
     target_p = (source.parent / filename).resolve()
@@ -643,7 +783,7 @@ def export_digitized_exam_pdf_endpoint(payload: ExportPdfPayload, db: Session = 
     output_filename = f"{clean_title}_{uuid.uuid4().hex[:8]}.pdf"
     output_path = EXPORTS_DIR / output_filename
 
-    success = generate_digitized_exam_pdf(
+    generate_digitized_exam_pdf(
         questions=qs,
         output_pdf=output_path,
         title=title,
@@ -657,11 +797,8 @@ def export_digitized_exam_pdf_endpoint(payload: ExportPdfPayload, db: Session = 
     if not output_path.exists() or output_path.stat().st_size < 500:
         raise HTTPException(status_code=500, detail="Không thể tạo file PDF đề thi.")
 
-    return FileResponse(
-        path=str(output_path),
-        filename=output_filename,
-        media_type="application/pdf"
-    )
+    cleanup = BackgroundTask(output_path.unlink, missing_ok=True) if SERVERLESS else None
+    return generated_download(output_path, output_filename, "application/pdf", background=cleanup)
 
 
 @router.get("/jobs/{job_id}/export-pdf")
@@ -698,9 +835,10 @@ def export_job_to_pdf_endpoint(
     base_name = Path(job.filename or "De_Thi_So_Hoa").stem
     clean_title = re.sub(r'[^\w\s-]', '', base_name).strip().replace(" ", "_")
     output_filename = f"{clean_title}.pdf"
-    output_path = EXPORTS_DIR / f"{job_id}_{output_filename}"
+    prefix = f"{job_id}_{uuid.uuid4().hex}" if SERVERLESS else job_id
+    output_path = EXPORTS_DIR / f"{prefix}_{output_filename}"
 
-    success = generate_digitized_exam_pdf(
+    generate_digitized_exam_pdf(
         questions=questions,
         output_pdf=output_path,
         title=base_name,
@@ -714,8 +852,5 @@ def export_job_to_pdf_endpoint(
     if not output_path.exists() or output_path.stat().st_size < 500:
         raise HTTPException(status_code=500, detail="Không thể tạo file PDF đề thi.")
 
-    return FileResponse(
-        path=str(output_path),
-        filename=output_filename,
-        media_type="application/pdf"
-    )
+    cleanup = BackgroundTask(output_path.unlink, missing_ok=True) if SERVERLESS else None
+    return generated_download(output_path, output_filename, "application/pdf", background=cleanup)

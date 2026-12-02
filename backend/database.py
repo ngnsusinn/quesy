@@ -3,10 +3,11 @@ import re
 import ssl
 
 from sqlalchemy import create_engine, event, inspect
+from sqlalchemy.schema import CreateColumn
 from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.orm import declarative_base, sessionmaker
 
-from backend.config import settings
+from backend.config import SERVERLESS, settings
 
 def create_quesy_engine(database_url: str, *, test_database: bool = False) -> Engine:
     if not database_url:
@@ -32,8 +33,9 @@ def create_quesy_engine(database_url: str, *, test_database: bool = False) -> En
         tls.check_hostname = settings.DATABASE_SSL_VERIFY_IDENTITY
         tls.load_verify_locations(cadata=settings.DATABASE_SSL_CA_PEM)
         connect_args["ssl"] = tls
+    pool_limits = {"pool_size": 3, "max_overflow": 3, "pool_timeout": 10} if SERVERLESS else {}
     mysql_engine = create_engine(
-        url, connect_args=connect_args, pool_pre_ping=True, pool_recycle=240, hide_parameters=True,
+        url, connect_args=connect_args, pool_pre_ping=True, pool_recycle=240, hide_parameters=True, **pool_limits,
     )
 
     @event.listens_for(mysql_engine, "connect")
@@ -76,13 +78,20 @@ def get_db():
 
 def init_db(bind: Engine = engine):
     """Create the schema and add owner references to legacy MySQL tables."""
-    import backend.models  # noqa: F401 - ensure all ORM models are registered
+    from backend.models import AIDigitizeJob  # also registers all models
     Base.metadata.create_all(bind=bind)
-    if bind.dialect.name not in {"mysql", "mariadb"}:
-        return
-
     with bind.begin() as connection:
         schema = inspect(connection)
+        job_columns = {column["name"] for column in schema.get_columns("ai_digitize_jobs")}
+        for name in ("pipeline_mode", "progress_percent", "progress_stage",
+                     "execution_token", "execution_until", "preview_manifest"):
+            if name not in job_columns:
+                column = AIDigitizeJob.__table__.c[name]
+                definition = CreateColumn(column).compile(dialect=bind.dialect)
+                connection.exec_driver_sql(f"ALTER TABLE ai_digitize_jobs ADD COLUMN {definition}")
+
+        if bind.dialect.name not in {"mysql", "mariadb"}:
+            return
         for table in ("exam_matrices", "master_exams", "ai_digitize_jobs"):
             if "owner_id" in {col["name"] for col in schema.get_columns(table)}:
                 continue

@@ -52,6 +52,11 @@
 
 ---
 
+## Deploy trên Vercel
+
+Quesy chạy trên Vercel Container Runtime và gọi server Tectonic qua `LATEX_API_URL`.
+Xem [hướng dẫn triển khai](docs/DEPLOY_VERCEL.md) để cấu hình MySQL, S3 và hàng đợi số hóa.
+
 ## Quick Start
 
 ### 1. Prerequisites

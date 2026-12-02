@@ -16,6 +16,7 @@ import base64
 import shutil
 import logging
 import subprocess
+from tempfile import TemporaryDirectory
 from html import escape
 from pathlib import Path
 from typing import List, Dict, Any, Optional
@@ -754,18 +755,20 @@ def generate_digitized_exam_latex_pdf(
         return False
 
     try:
-        cmd = [
-            str(browser),
-            "--headless",
-            "--disable-gpu",
-            "--no-sandbox",
-            "--disable-dev-shm-usage",
-            "--allow-file-access-from-files",
-            "--no-pdf-header-footer",
-            f"--print-to-pdf={str(output_pdf.resolve())}",
-            temp_html.resolve().as_uri()
-        ]
-        res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=25)
+        with TemporaryDirectory(prefix="quesy-chromium-", ignore_cleanup_errors=True) as profile:
+            cmd = [
+                str(browser),
+                "--headless",
+                f"--user-data-dir={profile}",
+                "--disable-gpu",
+                "--no-sandbox",
+                "--disable-dev-shm-usage",
+                "--allow-file-access-from-files",
+                "--no-pdf-header-footer",
+                f"--print-to-pdf={str(output_pdf.resolve())}",
+                temp_html.resolve().as_uri()
+            ]
+            subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=25)
         success = output_pdf.exists() and output_pdf.stat().st_size > 1000
         return success
     except Exception as e:

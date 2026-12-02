@@ -16,7 +16,9 @@ from backend.services.latex_converter import normalize_variation_tables
 
 logger = logging.getLogger("quesy.tikz_renderer")
 
-STORAGE_TIKZ_CACHE = Path(__file__).resolve().parent.parent.parent / "storage" / "tikz_cache"
+from backend.config import STORAGE_DIR
+
+STORAGE_TIKZ_CACHE = STORAGE_DIR / "tikz_cache"
 STORAGE_TIKZ_CACHE.mkdir(parents=True, exist_ok=True)
 
 KROKI_TIKZ_URL = "https://kroki.io/tikz/svg"

@@ -48,6 +48,7 @@ venv.bak/
 # 3. Node.js & Package Managers
 # ------------------------------------------------------------------------------
 node_modules/
+.vercel/
 package-lock.json
 npm-debug.log*
 yarn-debug.log*

@@ -2,9 +2,12 @@ import re
 import io
 import json
 import logging
+from functools import partial
+from typing import TYPE_CHECKING
 from pathlib import Path
 from typing import List, Dict, Any, Tuple, Optional, Union
 
+from backend.config import ASSETS_DIR, UPLOADS_DIR
 from backend.services.latex_converter import (
     sanitize_latex,
     repair_math_delimiters,
@@ -30,6 +33,9 @@ try:
     HAS_PYPDF = True
 except ImportError:
     HAS_PYPDF = False
+
+if TYPE_CHECKING:
+    from backend.services.hosted_jobs import HostedJobFiles
 
 logger = logging.getLogger("quesy.ai_parser")
 
@@ -679,15 +685,20 @@ def parse_raw_text_to_questions(text: str) -> List[Dict[str, Any]]:
     )
 
 
-def parse_document_file(file_path: str, filename: Optional[str] = None) -> Tuple[List[Dict[str, Any]], float]:
+def parse_document_file(
+    file_path: str, filename: Optional[str] = None, *, assets_dir: Path | None = None,
+) -> Tuple[List[Dict[str, Any]], float]:
     """Parse a document file and return list of questions and overall confidence score."""
-    res = default_ai_parser.parse_document(file_path, filename=filename)
+    parser = default_ai_parser if assets_dir is None else AIExamParser(CropService(assets_dir))
+    res = parser.parse_document(file_path, filename=filename)
     questions = res["questions"]
     avg_confidence = res["metadata"]["overall_confidence"]
     return questions, avg_confidence
 
 
-def process_digitize_job(job_id: str, local_only: bool = False):
+def process_digitize_job(
+    job_id: str, local_only: bool = False, *, hosted: "HostedJobFiles | None" = None,
+):
     """Worker task executed asynchronously or in background to process an AIDigitizeJob."""
     if not HAS_DB:
         logger.error("Database models not available for process_digitize_job")
@@ -695,17 +706,25 @@ def process_digitize_job(job_id: str, local_only: bool = False):
 
     active_ai = selected_ai_service(default_ai_provider_service)
     db: Session = SessionLocal()
+    job = None
     try:
         job = db.query(AIDigitizeJob).filter(AIDigitizeJob.id == job_id).first()
         if not job:
             logger.error(f"Job {job_id} not found")
             return
 
-        job.status = "PROCESSING"
-        db.commit()
+        file_path = str(hosted.source) if hosted else job.file_path
+        parse = partial(parse_document_file, assets_dir=hosted.assets_dir) if hosted else parse_document_file
+        if not hosted:
+            job.status = "PROCESSING"
+            db.commit()
+        else:
+            db.expunge(job)
+            db.rollback()
 
         from backend.routers.digitize import set_job_progress
-        set_job_progress(job_id, 20, "Đang đọc và phân tích cấu trúc tệp đề thi...")
+        report = hosted.progress if hosted else partial(set_job_progress, job_id)
+        report(20, "Đang đọc và phân tích cấu trúc tệp đề thi...")
 
         questions: List[Dict[str, Any]] = []
         avg_confidence: float = 0.0
@@ -716,8 +735,8 @@ def process_digitize_job(job_id: str, local_only: bool = False):
             logger.info(
                 f"Using Online AI Provider ({active_ai.provider.upper()} - {active_ai.model}) for job {job_id}"
             )
-            set_job_progress(job_id, 45, f"Đang gửi nội dung sang AI ({active_ai.provider.upper()}) để bóc tách câu hỏi...")
-            p = Path(job.file_path)
+            report(45, f"Đang gửi nội dung sang AI ({active_ai.provider.upper()}) để bóc tách câu hỏi...")
+            p = Path(file_path)
             ext = p.suffix.lower()
 
             image_paths: List[Union[str, Path]] = []
@@ -740,7 +759,7 @@ def process_digitize_job(job_id: str, local_only: bool = False):
                         import pypdf
                         from PIL import Image
                         reader = pypdf.PdfReader(str(p))
-                        pdf_job_dir = p.parent / job_id
+                        pdf_job_dir = hosted.work_dir if hosted else p.parent / job_id
                         pdf_job_dir.mkdir(parents=True, exist_ok=True)
                         extracted_page_imgs = []
 
@@ -787,41 +806,49 @@ def process_digitize_job(job_id: str, local_only: bool = False):
                 )
                 used_cloud = bool(questions)
                 if not used_cloud:
-                    questions, avg_confidence = parse_document_file(job.file_path, job.filename)
+                    questions, avg_confidence = parse(file_path, job.filename)
             except Exception as ai_err:
                 logger.error(f"Online AI Provider execution error: {ai_err}. Falling back to high-fidelity local parser.")
-                questions, avg_confidence = parse_document_file(job.file_path, job.filename)
-            set_job_progress(job_id, 85, "Đang chuẩn hóa LaTeX KaTeX, cấu trúc 3 phần và tự động gắn nhãn...")
+                questions, avg_confidence = parse(file_path, job.filename)
+            report(85, "Đang chuẩn hóa LaTeX KaTeX, cấu trúc 3 phần và tự động gắn nhãn...")
         else:
-            set_job_progress(job_id, 50, "Đang phân tích cấu trúc đề thi bằng engine cục bộ...")
+            report(50, "Đang phân tích cấu trúc đề thi bằng engine cục bộ...")
             logger.info("No online AI Provider configured in .env. Using high-fidelity local converter.")
-            questions, avg_confidence = parse_document_file(job.file_path, job.filename)
+            questions, avg_confidence = parse(file_path, job.filename)
 
         if not questions:
             raise ValueError("Không tìm thấy câu hỏi trong tài liệu. Kiểm tra ảnh và cấu trúc đề.")
         for question in questions:
             question["_pipeline_mode"] = "local" if local_only else "standard"
             question["_ai_provider"] = active_ai.provider if used_cloud else "local_fallback"
-        set_job_progress(job_id, 95, "Đang hoàn tất chuẩn hóa câu hỏi...")
-        job.extracted_data = json.dumps(questions, ensure_ascii=False)
-        job.confidence_score = avg_confidence
-        job.status = "EXTRACTED"
-        db.commit()
-        set_job_progress(job_id, 100, f"Hoàn tất bóc tách {len(questions)} câu hỏi!")
+        report(95, "Đang hoàn tất chuẩn hóa câu hỏi...")
+        message = f"Hoàn tất bóc tách {len(questions)} câu hỏi!"
+        if hosted:
+            hosted.finish(questions, avg_confidence, message)
+        else:
+            job.extracted_data = json.dumps(questions, ensure_ascii=False)
+            job.confidence_score = avg_confidence
+            job.status = "EXTRACTED"
+            db.commit()
+            report(100, message)
         logger.info(f"Job {job_id} processed successfully with {len(questions)} items and confidence {avg_confidence}%")
     except Exception as e:
         logger.exception(f"Error processing job {job_id}: {str(e)}")
-        if job:
+        if hosted:
+            if isinstance(e, ValueError):
+                hosted.fail(str(e))
+            else:
+                raise
+        elif job:
             job.status = "FAILED"
             job.error_message = str(e)
             db.commit()
-            from backend.routers.digitize import set_job_progress
             set_job_progress(job_id, 0, f"Lỗi bóc tách: {str(e)}")
     finally:
         db.close()
 
 
-def process_digitize_job_2pass(job_id: str):
+def process_digitize_job_2pass(job_id: str, *, hosted: "HostedJobFiles | None" = None):
     """Worker task for Experimental 2-Pass Decoupled AI Digitization:
     Step 1: Converts any document (PDF, Images, DOCX) to high-res page images.
     Step 2: Enhances contrast, normalizes paper illumination, auto-deskews.
@@ -845,29 +872,34 @@ def process_digitize_job_2pass(job_id: str):
             logger.error(f"Job {job_id} not found")
             return
 
-        job.status = "PROCESSING"
-        db.commit()
-        set_job_progress(job_id, 15, "Đang chuẩn hóa tài liệu sang ảnh độ nét cao (200 DPI)...")
+        file_path = str(hosted.source) if hosted else job.file_path
+        parse = partial(parse_document_file, assets_dir=hosted.assets_dir) if hosted else parse_document_file
+        if not hosted:
+            job.status = "PROCESSING"
+            db.commit()
+        else:
+            db.expunge(job)
+            db.rollback()
+        report = hosted.progress if hosted else partial(set_job_progress, job_id)
+        report(15, "Đang chuẩn hóa tài liệu sang ảnh độ nét cao (200 DPI)...")
 
-        project_root = Path(__file__).resolve().parent.parent.parent
-        uploads_dir = project_root / "storage" / "uploads"
-        assets_dir = project_root / "storage" / "assets"
+        assets_dir = hosted.assets_dir if hosted else ASSETS_DIR
         assets_dir.mkdir(parents=True, exist_ok=True)
-        job_dir = uploads_dir / job_id
+        job_dir = hosted.work_dir if hosted else UPLOADS_DIR / job_id
         job_dir.mkdir(parents=True, exist_ok=True)
 
         # Step 1: Uniform conversion to page images
-        source = Path(job.file_path)
+        source = Path(file_path)
         page_images = (
             uploaded_image_pages(source) if source.suffix.lower() in IMAGE_TYPES
             else convert_document_to_images(source, job_dir, target_dpi=200)
         )
         if not page_images:
-            p = Path(job.file_path)
+            p = Path(file_path)
             if p.suffix.lower() in [".png", ".jpg", ".jpeg", ".webp"]:
                 page_images = [p]
 
-        set_job_progress(job_id, 35, f"Đang tiền xử lý: Tẩy nền, khử nghiêng & tăng tương phản CLAHE ({len(page_images)} trang)...")
+        report(35, f"Đang tiền xử lý: Tẩy nền, khử nghiêng & tăng tương phản CLAHE ({len(page_images)} trang)...")
 
         # Step 2 & 3: Enhance pages and segment diagrams / tables
         enhanced_pages: List[Union[str, Path]] = []
@@ -889,7 +921,7 @@ def process_digitize_job_2pass(job_id: str):
             )
             all_figures.extend(figures)
 
-        set_job_progress(job_id, 55, f"Phân đoạn hoàn tất: Phát hiện {len(all_figures)} đồ thị/bảng. Bắt đầu AI Pass 1...")
+        report(55, f"Phân đoạn hoàn tất: Phát hiện {len(all_figures)} đồ thị/bảng. Bắt đầu AI Pass 1...")
 
         questions: List[Dict[str, Any]] = []
         avg_confidence: float = 95.0
@@ -897,9 +929,9 @@ def process_digitize_job_2pass(job_id: str):
         # Step 4: AI 2-Pass Digitization
         used_cloud = False
         if active_ai.is_configured():
-            set_job_progress(job_id, 70, f"AI Pass 1: Đang bóc tách văn bản, câu hỏi và đáp án...")
+            report(70, f"AI Pass 1: Đang bóc tách văn bản, câu hỏi và đáp án...")
             logger.info(f"Executing 2-Pass AI Digitization ({active_ai.provider.upper()}) for job {job_id}")
-            set_job_progress(job_id, 85, f"AI Pass 2: Đang dựng mã TikZ/Array song song cho {len(all_figures)} hình...")
+            report(85, f"AI Pass 2: Đang dựng mã TikZ/Array song song cho {len(all_figures)} hình...")
             try:
                 questions, avg_confidence = active_ai.digitize_exam_2pass(
                     annotated_page_images=enhanced_pages,
@@ -910,12 +942,12 @@ def process_digitize_job_2pass(job_id: str):
             except Exception:
                 logger.exception("2-Pass AI failed, trying local extraction")
         if not used_cloud:
-            set_job_progress(job_id, 75, "Đang phân tích cấu trúc đề thi (chế độ cục bộ)...")
-            questions, avg_confidence = parse_document_file(job.file_path, job.filename)
+            report(75, "Đang phân tích cấu trúc đề thi (chế độ cục bộ)...")
+            questions, avg_confidence = parse(file_path, job.filename)
         if not questions:
             raise ValueError("Không tìm thấy câu hỏi trong tài liệu. Kiểm tra ảnh và cấu trúc đề.")
 
-        set_job_progress(job_id, 96, "Đang ghép nối đồ thị, chuẩn hóa phân số và hoàn tất...")
+        report(96, "Đang ghép nối đồ thị, chuẩn hóa phân số và hoàn tất...")
 
         # Attach metadata about detected figures
         for q in questions:
@@ -923,15 +955,24 @@ def process_digitize_job_2pass(job_id: str):
             q["_ai_provider"] = active_ai.provider if used_cloud else "local_fallback"
             q["_detected_figures_count"] = len(all_figures)
 
-        job.extracted_data = json.dumps(questions, ensure_ascii=False)
-        job.confidence_score = avg_confidence
-        job.status = "EXTRACTED"
-        db.commit()
-        set_job_progress(job_id, 100, f"Hoàn tất bóc tách {len(questions)} câu hỏi và {len(all_figures)} hình!")
+        message = f"Hoàn tất bóc tách {len(questions)} câu hỏi và {len(all_figures)} hình!"
+        if hosted:
+            hosted.finish(questions, avg_confidence, message)
+        else:
+            job.extracted_data = json.dumps(questions, ensure_ascii=False)
+            job.confidence_score = avg_confidence
+            job.status = "EXTRACTED"
+            db.commit()
+            report(100, message)
         logger.info(f"2-Pass Job {job_id} completed: {len(questions)} questions, {len(all_figures)} figures detected.")
     except Exception as e:
         logger.exception(f"Error in process_digitize_job_2pass ({job_id}): {e}")
-        if job:
+        if hosted:
+            if isinstance(e, ValueError):
+                hosted.fail(str(e))
+            else:
+                raise
+        elif job:
             job.status = "FAILED"
             job.error_message = str(e)
             db.commit()

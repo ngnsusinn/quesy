@@ -1576,6 +1576,7 @@
     if (newIndex < 0 || newIndex >= files.length) return;
 
     // Swap files and previews
+    state.stagedExam.directFiles = null;
     const tempF = files[index];
     files[index] = files[newIndex];
     files[newIndex] = tempF;
@@ -1593,6 +1594,7 @@
   function removeStagedPage(index) {
     const files = state.stagedExam.files;
     const previews = state.stagedExam.previews;
+    state.stagedExam.directFiles = null;
     files.splice(index, 1);
     URL.revokeObjectURL(previews.splice(index, 1)[0].url);
 
@@ -1713,14 +1715,29 @@
     setDigitizeStatus(job.progressStage);
     renderDigitizeStudio();
 
-    const form = new FormData();
-    staged.files.forEach((file) => form.append(staged.files.length === 1 ? 'file' : 'files', file));
-    form.append('pipeline_mode', mode);
-
     try {
-      const response = await request(`${API_BASE_URL}/digitize/upload`, { method: 'POST', body: form });
+      const files = staged.directFiles ?? await uploadDirectly(staged.files, 'digitize');
+      staged.directFiles = files;
+      let response;
+      if (files) {
+        const submit = () => request(`${API_BASE_URL}/digitize/upload-direct`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ files, pipeline_mode: mode })
+        });
+        response = await submit();
+        if (response.status === 503) response = await submit();
+      } else {
+        const form = new FormData();
+        staged.files.forEach((file) => form.append(staged.files.length === 1 ? 'file' : 'files', file));
+        form.append('pipeline_mode', mode);
+        response = await request(`${API_BASE_URL}/digitize/upload`, { method: 'POST', body: form });
+      }
       const result = await response.json();
-      if (!response.ok) throw digitizeResponseError(result, 'Không tải được tệp.');
+      if (!response.ok) {
+        if (response.status === 404) staged.directFiles = null;
+        throw digitizeResponseError(result, 'Không tải được tệp.');
+      }
+      staged.directFiles = null;
       job.jobId = result.job_id;
       rememberDigitizeJob(job.jobId);
       updateConfidenceSummary();
@@ -1731,6 +1748,27 @@
       setDigitizeStatus(error.message);
       renderDigitizeStudio();
     }
+  }
+
+  async function uploadDirectly(files, purpose) {
+    const config = await auth.config;
+    if (!config?.direct_uploads) return null;
+    const staged = [];
+    for (const file of files) {
+      const prepared = await request(`${API_BASE_URL}/uploads/prepare`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ purpose, filename: file.name, size: file.size })
+      });
+      const target = await prepared.json();
+      if (!prepared.ok) throw digitizeResponseError(target, 'Không thể chuẩn bị tải tệp.');
+      const form = new FormData();
+      Object.entries(target.fields).forEach(([name, value]) => form.append(name, value));
+      form.append('file', file);
+      const response = await fetch(target.url, { method: 'POST', body: form, credentials: 'omit' });
+      if (!response.ok) throw new Error('Không tải được tệp lên. Hãy thử lại.');
+      staged.push({ id: target.id, filename: file.name });
+    }
+    return staged;
   }
 
   // Legacy alias
@@ -4388,12 +4426,13 @@
 
     async init() {
       try { localStorage.removeItem('quesy_token'); } catch {}
-      window.fetch(API_BASE_URL + '/auth/config').then(async response => {
-        if (response.ok) {
-          this.demoEnabled = (await response.json()).demo_accounts;
-          this.updateDemoOptions();
-        }
-      }).catch(() => {});
+      this.config = window.fetch(API_BASE_URL + '/auth/config').then(async response => {
+        if (!response.ok) return null;
+        const config = await response.json();
+        this.demoEnabled = config.demo_accounts;
+        this.updateDemoOptions();
+        return config;
+      }).catch(() => null);
 
       try {
         if (await this.restoreSession()) return;
@@ -8645,6 +8684,7 @@ Dựa vào đồ thị, hàm số đồng biến trên các khoảng $(-\\infty;
     renderKaTeX,
     auth,
     request,
+    uploadDirectly,
     composer,
     navigateTo,
     switchTab,

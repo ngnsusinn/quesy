@@ -1,5 +1,6 @@
 import hashlib
 import json
+import shutil
 from datetime import date, datetime
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
@@ -8,8 +9,9 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 from sqlalchemy import DateTime, create_engine, func, select
 
-from backend.config import ASSETS_DIR, STORAGE_DIR, UPLOADS_DIR
+from backend.config import ASSETS_DIR, SERVERLESS, STORAGE_DIR, UPLOADS_DIR
 from backend.database import Base
+from backend.services.object_storage import object_store
 
 BACKUP_DIR = STORAGE_DIR / "admin-backups"
 FORMAT_VERSION = 1
@@ -21,7 +23,13 @@ def _json_value(value):
     raise TypeError(f"Unsupported backup value: {type(value).__name__}")
 
 
-def _files():
+def _files(store=None):
+    if store:
+        return {
+            f"files/{key}": (key, entry["Size"], entry["ETag"])
+            for prefix in ("assets/", "uploads/", "job-pages/")
+            for key, entry in store.objects(prefix)
+        }
     files = {}
     for base in (ASSETS_DIR, UPLOADS_DIR):
         for path in base.rglob("*"):
@@ -45,11 +53,23 @@ def _checksum(stream, copy_to=None):
 
 
 def create_backup(bind):
-    BACKUP_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    store = object_store() if SERVERLESS else None
     backup_id = str(uuid4())
-    target = BACKUP_DIR / f"{backup_id}.zip"
+    if store:
+        with TemporaryDirectory(prefix="quesy-backup-") as work:
+            target = Path(work) / f"{backup_id}.zip"
+            result = _write_backup(bind, target, store)
+            store.put_file(f"admin-backups/{target.name}", target)
+            return result
+
+    BACKUP_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return _write_backup(bind, BACKUP_DIR / f"{backup_id}.zip")
+
+
+def _write_backup(bind, target: Path, store=None):
+    backup_id = target.stem
     temporary = target.with_suffix(".part")
-    files = _files()
+    files = _files(store)
     counts = {}
     try:
         with ZipFile(temporary, "x", compression=ZIP_DEFLATED) as archive:
@@ -66,9 +86,13 @@ def create_backup(bind):
                             data.write((line + "\n").encode("utf-8"))
                             count += 1
                     counts[table.name] = count
-                for name, (path, _, _) in files.items():
-                    archive.write(path, name)
-                if files != _files():
+                for name, (path, _, version) in files.items():
+                    if store:
+                        with store.open(path, version) as source, archive.open(name, "w", force_zip64=True) as out:
+                            shutil.copyfileobj(source, out)
+                    else:
+                        archive.write(path, name)
+                if files != _files(store):
                     raise ValueError("Tệp nguồn thay đổi trong lúc sao lưu. Hãy thử lại.")
         with ZipFile(temporary, "a", compression=ZIP_DEFLATED) as archive:
             checksums = {}
@@ -89,10 +113,19 @@ def _backup_path(backup_id):
 
 
 def remove_backup(backup_id):
-    _backup_path(backup_id).unlink(missing_ok=True)
+    path = _backup_path(backup_id)
+    if SERVERLESS:
+        object_store().delete(f"admin-backups/{path.name}")
+    else:
+        path.unlink(missing_ok=True)
 
 
 def list_backups():
+    if SERVERLESS:
+        return [
+            {"id": PurePosixPath(key).stem, "bytes": item["Size"], "created": item["LastModified"].timestamp()}
+            for key, item in object_store().objects("admin-backups/") if key.endswith(".zip")
+        ]
     return [
         {"id": path.stem, "bytes": info.st_size, "created": info.st_mtime}
         for path in BACKUP_DIR.glob("*.zip")
@@ -102,6 +135,19 @@ def list_backups():
 
 def rehearse_backup(backup_id):
     path = _backup_path(backup_id)
+    if SERVERLESS:
+        store = object_store()
+        key = f"admin-backups/{path.name}"
+        if not store.info(key):
+            raise FileNotFoundError(backup_id)
+        with TemporaryDirectory(prefix="quesy-backup-") as work:
+            local = Path(work) / path.name
+            store.download(key, local)
+            return _rehearse_backup(local, backup_id)
+    return _rehearse_backup(path, backup_id)
+
+
+def _rehearse_backup(path: Path, backup_id: str):
     if not path.is_file() or path.is_symlink():
         raise FileNotFoundError(backup_id)
     with ZipFile(path) as archive, TemporaryDirectory(prefix="quesy-restore-") as work:
@@ -123,7 +169,7 @@ def rehearse_backup(backup_id):
                     actual = _checksum(stream)
                 else:
                     parts = PurePosixPath(name).parts
-                    if (len(parts) < 3 or parts[:2] not in {("files", "assets"), ("files", "uploads")}
+                    if (len(parts) < 3 or parts[:2] not in {("files", "assets"), ("files", "uploads"), ("files", "job-pages")}
                             or any(part == ".." or ":" in part or chr(92) in part for part in parts)):
                         raise ValueError("Đường dẫn tệp trong bản sao không hợp lệ.")
                     target = staging_files.joinpath(*parts[1:])
