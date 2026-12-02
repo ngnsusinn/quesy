@@ -34,6 +34,7 @@ from backend.config import STORAGE_DIR, settings
 STORAGE_COMPOSER_CACHE = STORAGE_DIR / "composer_cache"
 STORAGE_COMPOSER_CACHE.mkdir(parents=True, exist_ok=True)
 TECTONIC_USER_AGENT = f"Quesy/{settings.APP_VERSION}"
+TECTONIC_ACCESS_ERROR = "Không thể truy cập Tectonic API"
 
 
 # ---------------------------------------------------------------------------
@@ -1540,11 +1541,19 @@ def compile_with_remote_tectonic_api(
             return False, "Dữ liệu trả về từ Tectonic API không hợp lệ.", elapsed_ms
     except urllib.error.HTTPError as he:
         elapsed_ms = int((time.perf_counter() - start_time) * 1000)
-        try:
-            detail = json.loads(he.read().decode())
-            err_msg = detail.get("detail", str(he))
-        except Exception:
-            err_msg = str(he)
+        with he:
+            if he.code in {401, 403}:
+                ray = he.headers.get("CF-Ray", "") if he.headers else ""
+                if re.fullmatch(r"[0-9a-fA-F]{16}(?:-[A-Z]{3})?", ray):
+                    logger.warning("Tectonic API denied access (HTTP %s, Cloudflare Ray %s)", he.code, ray)
+                else:
+                    logger.warning("Tectonic API denied access (HTTP %s)", he.code)
+                return False, f"{TECTONIC_ACCESS_ERROR} (HTTP {he.code}).", elapsed_ms
+            try:
+                detail = json.loads(he.read().decode())
+                err_msg = detail.get("detail", str(he))
+            except Exception:
+                err_msg = str(he)
         return False, f"Lỗi Tectonic API: {err_msg}", elapsed_ms
     except Exception as e:
         elapsed_ms = int((time.perf_counter() - start_time) * 1000)
@@ -1573,6 +1582,7 @@ def compile_latex_to_pdf(
     if allow_chromium and "Lỗi Tectonic API:" in err:
         logger.warning("Remote Tectonic rejected the compile request: %s", err)
         return False, err, ms
+    access_error = err if err.startswith(TECTONIC_ACCESS_ERROR) else None
 
     # 2. Try Local Tectonic
     if find_tectonic_executable():
@@ -1583,8 +1593,11 @@ def compile_latex_to_pdf(
 
     # 3. Fallback to Chromium engine
     if allow_chromium:
-        return compile_latex_to_pdf_chromium(full_latex, output_pdf, title=title, mode=mode)
-    return False, err, ms
+        ok, err, ms = compile_latex_to_pdf_chromium(full_latex, output_pdf, title=title, mode=mode)
+        if not ok and access_error:
+            err = f"{access_error} Bộ biên dịch dự phòng: {err}"
+        return ok, err, ms
+    return False, access_error or err, ms
 
 
 # ---------------------------------------------------------------------------

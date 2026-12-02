@@ -4111,6 +4111,31 @@ def test_composer_compile_large_viet_duc_exam_pdf_success(tmp_path):
         assert socket_timeout >= 215
 
 
+def test_remote_tectonic_access_denial_uses_existing_pdf_fallback(tmp_path, monkeypatch, caplog):
+    from io import BytesIO
+    from urllib.error import HTTPError
+    from backend.services import composer_service
+
+    def deny_access(request, **kwargs):
+        raise HTTPError(request.full_url, 403, "Forbidden",
+                        {"CF-Ray": "a637a4cd2ab9a265-IAD"}, BytesIO(b"blocked"))
+
+    def fallback(source, output, **kwargs):
+        assert r"\begin{document}" in source
+        output.write_bytes(b"%PDF-diagnostic")
+        return True, "", 20
+
+    monkeypatch.setenv("LATEX_API_URL", "https://tectonic.example.invalid/compile")
+    monkeypatch.setattr(composer_service.urllib.request, "urlopen", deny_access)
+    monkeypatch.setattr(composer_service, "find_tectonic_executable", lambda: None)
+    monkeypatch.setattr(composer_service, "compile_latex_to_pdf_chromium", fallback)
+    output = tmp_path / "preview.pdf"
+
+    assert composer_service.compile_latex_to_pdf("Hello", output) == (True, "", 20)
+    assert output.read_bytes().startswith(b"%PDF")
+    assert "403, Cloudflare Ray a637a4cd2ab9a265-IAD" in caplog.text
+
+
 def test_composer_system_prompt_centered_diagrams_invariant():
     """Verify system_prompt in backend/routers/composer.py strictly enforces
     Centered Layout Invariant, requires \\begin{center}\\begin{tikzpicture},
