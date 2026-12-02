@@ -4,6 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="theme-color" content="#16243a">
+  <meta name="description" content="Quesy giúp giáo viên số hóa đề thi, xây dựng ngân hàng câu hỏi, lập ma trận và chấm bài trong cùng một không gian.">
   <link rel="manifest" href="/manifest.json">
   <title>Quesy | Hệ Thống Quản Lý Đề Thi & Ngân Hàng Câu Hỏi AI</title>
   
@@ -65,21 +66,85 @@
   <script defer src="/static/vendor/pdf.min.js"></script>
 
   <!-- Custom Stylesheet -->
-  <link rel="stylesheet" href="/static/style.css?v=6">
+  <link rel="stylesheet" href="/static/style.css?v=7">
 </head>
 <body class="h-full overflow-hidden flex flex-col font-sans antialiased selection:bg-brand-600 selection:text-white">
 
-  <main id="auth-modal" class="auth-gate" aria-labelledby="auth-modal-title">
+  <div id="landing-page" class="landing-page">
+    <header class="landing-header">
+      <div class="landing-container landing-nav">
+        <a class="landing-brand" href="/">
+          <span class="auth-brand-icon" aria-hidden="true"><i data-lucide="layers"></i></span>
+          <span>Quesy</span>
+        </a>
+        <button id="landing-login" type="button" class="btn-apple-secondary" onclick="app.auth.showSignIn('login')">Đăng nhập</button>
+      </div>
+    </header>
+
+    <main class="landing-container" aria-labelledby="landing-title">
+      <section class="landing-hero">
+        <div>
+          <h1 id="landing-title">Từ soạn đề đến <span>chấm bài.</span></h1>
+          <p class="landing-intro">Số hóa đề thi, xây dựng ngân hàng câu hỏi và tạo nhiều mã đề từ cùng một ma trận. Quesy đưa các bước khảo thí của giáo viên vào một nơi.</p>
+          <div class="landing-actions">
+            <button type="button" class="btn-apple-primary" onclick="app.auth.showSignIn('register')">Tạo tài khoản</button>
+            <a class="btn-apple-secondary" href="#landing-features">Xem tính năng</a>
+          </div>
+        </div>
+
+        <figure class="landing-preview">
+          <figcaption class="landing-preview-caption">Ví dụ ma trận đề Toán 12</figcaption>
+          <div class="landing-preview-table">
+            <table>
+              <thead>
+                <tr><th scope="col">Chủ đề</th><th scope="col">Nhận biết</th><th scope="col">Thông hiểu</th><th scope="col">Vận dụng</th></tr>
+              </thead>
+              <tbody>
+                <tr><th scope="row">Hàm số</th><td>4</td><td>3</td><td>2</td></tr>
+                <tr><th scope="row">Tích phân</th><td>3</td><td>2</td><td>1</td></tr>
+                <tr><th scope="row">Xác suất</th><td>2</td><td>2</td><td>1</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="landing-preview-total"><i data-lucide="clipboard-list" aria-hidden="true"></i> 20 câu hỏi trong ma trận</div>
+        </figure>
+      </section>
+
+      <section id="landing-features" class="landing-features" aria-labelledby="landing-features-title">
+        <h2 id="landing-features-title">Công cụ cho từng bước khảo thí</h2>
+        <div class="landing-feature-grid">
+          <article>
+            <span class="workspace-heading-icon" aria-hidden="true"><i data-lucide="scan-text"></i></span>
+            <h3>Soạn và số hóa đề</h3>
+            <p>Soạn đề LaTeX có xem trước PDF, hoặc chuyển đề giấy thành câu hỏi để rà soát và lưu vào ngân hàng.</p>
+          </article>
+          <article>
+            <span class="workspace-heading-icon" aria-hidden="true"><i data-lucide="layout-grid"></i></span>
+            <h3>Lập ma trận và trộn đề</h3>
+            <p>Chọn câu theo chủ đề và mức độ nhận thức, sau đó xuất các mã đề kèm đáp án.</p>
+          </article>
+          <article>
+            <span class="workspace-heading-icon" aria-hidden="true"><i data-lucide="clipboard-check"></i></span>
+            <h3>Chấm bài và xem kết quả</h3>
+            <p>Nhập danh sách lớp, quét phiếu trả lời và xuất bảng điểm để theo dõi kết quả.</p>
+          </article>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <main id="auth-modal" class="auth-gate" aria-labelledby="auth-modal-title" hidden>
     <section class="auth-card apple-card">
+      <button type="button" class="auth-back btn-apple-secondary" onclick="app.auth.showLanding()">Về trang giới thiệu</button>
       <div class="auth-brand">
         <span class="auth-brand-icon" aria-hidden="true"><i data-lucide="layers"></i></span>
         <span>Quesy</span>
       </div>
       <h1 id="auth-modal-title">Đăng nhập</h1>
       <p id="auth-intro" class="auth-intro">Đăng nhập để sử dụng các chức năng khảo thí.</p>
-      <p id="auth-check-status" class="form-feedback" role="status">Đang kiểm tra phiên đăng nhập…</p>
+      <p id="auth-check-status" class="form-feedback" role="status" hidden></p>
 
-      <form id="auth-form" method="post" action="/api/v1/auth/login" class="auth-form" onsubmit="app.auth.handleSubmit(event)" hidden>
+      <form id="auth-form" method="post" action="/api/v1/auth/login" class="auth-form" onsubmit="app.auth.handleSubmit(event)">
         <div id="auth-name-field" class="form-field" hidden>
           <label for="auth-input-fullname">Họ và tên</label>
           <input type="text" id="auth-input-fullname" name="full_name" autocomplete="name" maxlength="150" disabled>
@@ -96,7 +161,7 @@
         <button type="submit" id="auth-submit-btn" class="btn-apple-primary">Đăng nhập</button>
       </form>
 
-      <div id="auth-modes" class="auth-modes" hidden>
+      <div id="auth-modes" class="auth-modes">
         <span id="auth-mode-prompt">Chưa có tài khoản?</span>
         <button type="button" id="auth-tab-register" class="auth-link" onclick="app.auth.switchTab('register')">Đăng ký</button>
         <button type="button" id="auth-tab-login" class="auth-link" onclick="app.auth.switchTab('login')" hidden>Đăng nhập</button>
@@ -189,6 +254,10 @@
 
   <!-- ================= MAIN VIEW CONTAINER ================= -->
   <main id="main-scroll-view" class="flex-1 overflow-y-auto" tabindex="-1">
+    <div id="page-loading" class="page-loading" role="status" hidden>
+      <span class="page-loading-spinner" aria-hidden="true"></span>
+      <p>Đang tải trang…</p>
+    </div>
     <div id="main-content-wrapper" class="workspace-container">
 
       <!-- ================= TAB 1: DASHBOARD ================= -->
@@ -1220,7 +1289,7 @@
           <div class="workspace-actions">
             <input type="file" id="studio-file-input" class="hidden" accept=".docx,.pdf,.png,.jpg,.jpeg,.webp,.txt" multiple onchange="app.handleFileSelect(event)">
             <input type="file" id="studio-add-file-input" class="hidden" accept=".png,.jpg,.jpeg,.webp" multiple onchange="app.handleAddMoreFiles(event)">
-            <label class="text-xs font-semibold text-slate-700">
+            <label class="form-field">
               Chế độ
               <select id="studio-digitize-mode" class="apple-select block text-sm">
                 <option value="standard">Tự động</option>
@@ -1737,7 +1806,7 @@
             <div class="space-y-2">
               <label for="shuffler-select-matrix" class="block text-sm font-semibold text-slate-800">Sinh từ ma trận</label>
               <div class="flex flex-wrap items-center gap-2">
-                <select id="shuffler-select-matrix" data-shuffler-action onchange="app.onShufflerMatrixChange()" class="apple-select min-w-0 flex-1 text-sm">
+                  <select id="shuffler-select-matrix" data-shuffler-action onchange="app.onShufflerMatrixChange()" class="apple-select flex-[1_1_12rem] text-sm">
                   <option value="">Chọn ma trận đã lưu</option>
                 </select>
                 <button id="btn-shuffler-gen-matrix" type="button" data-shuffler-action onclick="app.generateMasterExamFromSelectedMatrix()" class="btn-apple-secondary" disabled>Sinh đề gốc</button>
@@ -2017,7 +2086,7 @@
 
   <section class="apple-card p-4 space-y-3" aria-labelledby="admin-taxonomy-title">
     <h2 id="admin-taxonomy-title" class="font-bold">Danh mục kiến thức dùng chung</h2>
-    <div class="flex flex-wrap gap-2">
+    <div class="flex flex-wrap gap-2 items-end">
       <label>Loại danh mục
         <select id="admin-taxonomy-kind" class="apple-select block">
           <option value="subjects">Môn học</option><option value="grades">Khối lớp</option>
@@ -2553,9 +2622,9 @@
   </div>
 
   <!-- Application Logic JS -->
-  <script src="/static/app.js?v=2.0.31"></script>
-  <script src="/static/grading.js?v=4"></script>
-  <script src="/static/wallet.js?v=2"></script>
-  <script src="/static/admin.js?v=4"></script>
+  <script src="/static/app.js?v=2.0.32"></script>
+  <script src="/static/grading.js?v=5"></script>
+  <script src="/static/wallet.js?v=3"></script>
+  <script src="/static/admin.js?v=5"></script>
 </body>
 </html>

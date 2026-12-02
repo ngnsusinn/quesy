@@ -795,17 +795,27 @@
     admin: 'Quesy — Quản trị',
   };
 
+  const tabLoads = new Map();
+  const LANDING_TITLE = document.title;
+  let navigationVersion = 0;
+
   function navigateTo(path) {
     const cleanPath = (path || '/').split('?')[0].replace(/\/$/, '') || '/';
     const tabId = ROUTE_MAP[cleanPath] || 'dashboard';
     switchTab(tabId, true);
   }
 
-  function switchTab(tabId, pushState = true) {
+  async function switchTab(tabId, pushState = true) {
     if (!auth.user) return;
     if (!tabId || (tabId === 'admin' && auth.user.role !== 'ADMIN')) tabId = 'dashboard';
-    if (state.currentTab === 'grading' && tabId !== 'grading') window.grading?.close();
-    if (state.currentTab === 'wallet' && tabId !== 'wallet') window.quesyWallet?.close();
+    if (state.currentTab === 'grading' && tabId !== 'grading') {
+      window.grading?.close();
+      tabLoads.delete('grading');
+    }
+    if (state.currentTab === 'wallet' && tabId !== 'wallet') {
+      window.quesyWallet?.close();
+      tabLoads.delete('wallet');
+    }
     state.currentTab = tabId;
 
     // Update Browser URL with History API
@@ -860,39 +870,63 @@
 
     state.digitizePipelineMode = 'standard';
 
-    // Smooth reset scroll on tab transition
+    const version = ++navigationVersion;
     const mainView = document.getElementById('main-scroll-view');
-    if (mainView) {
-      mainView.scrollTop = 0;
-    }
+    const content = document.getElementById('main-content-wrapper');
+    const loading = document.getElementById('page-loading');
+    mainView.scrollTop = 0;
+    loading.hidden = false;
+    content.inert = true;
+    content.setAttribute('aria-busy', 'true');
 
-    // Refresh specific tab contents
+    try {
+      let load = tabLoads.get(tabId);
+      if (!load) {
+        load = loadTab(tabId).finally(() => {
+          if (tabLoads.get(tabId) === load) tabLoads.delete(tabId);
+        });
+        tabLoads.set(tabId, load);
+      }
+      await load;
+      if (version === navigationVersion && window.lucide) lucide.createIcons();
+    } catch (error) {
+      if (version === navigationVersion) {
+        console.error('Could not load workspace page:', error);
+        showToast('Không thể tải trang. Vui lòng thử lại.', 'error');
+      }
+    } finally {
+      if (version === navigationVersion) {
+        loading.hidden = true;
+        content.inert = false;
+        content.removeAttribute('aria-busy');
+      }
+    }
+  }
+
+  async function loadTab(tabId) {
     if (tabId === 'dashboard') {
       renderDashboard();
-      refreshDashboardMatrixCount();
-      if (!state.bankSummary) refreshBankSummary();
+      await Promise.all([refreshDashboardMatrixCount(), state.bankSummary || refreshBankSummary()]);
     } else if (tabId === 'composer') {
       composer.init();
     } else if (tabId === 'digitize') {
       openDigitizeWorkspace();
     } else if (tabId === 'itembank') {
       renderItemBank();
-      fetchQuestionsFromDB();
+      await fetchQuestionsFromDB();
     } else if (tabId === 'matrix') {
-      initHierarchicalMatrix();
+      await initHierarchicalMatrix();
     } else if (tabId === 'shuffler') {
       renderMasterExam();
       updateExamControls();
-      loadMasterExamsAndMatricesForShuffler();
+      await loadMasterExamsAndMatricesForShuffler();
     } else if (tabId === 'grading') {
-      window.grading?.open();
+      await window.grading?.open();
     } else if (tabId === 'wallet') {
-      window.quesyWallet?.open();
+      await window.quesyWallet?.open();
     } else if (tabId === 'admin') {
-      window.quesyAdmin?.open();
+      await window.quesyAdmin?.open();
     }
-
-    if (window.lucide) lucide.createIcons();
   }
 
   function updatePipelineModeButtons(mode) {}
@@ -4445,12 +4479,12 @@
         return config;
       }).catch(() => null);
 
-      try {
-        if (await this.restoreSession()) return;
-        this.showSignIn();
-      } catch {
-        this.showSignIn('Không thể kiểm tra phiên đăng nhập. Kiểm tra kết nối rồi thử lại.');
-      }
+      this.sessionCheck = this.restoreSession().catch(() => {
+        const status = document.getElementById('auth-check-status');
+        status.textContent = 'Không thể kiểm tra phiên đăng nhập. Kiểm tra kết nối rồi thử lại.';
+        status.hidden = false;
+      });
+      await this.sessionCheck;
     },
 
     async restoreSession() {
@@ -4468,11 +4502,12 @@
       document.getElementById('auth-user-avatar').textContent =
         name.trim().split(/\s+/).slice(0, 2).map(part => part[0]).join('').toUpperCase();
       document.getElementById('auth-form').reset();
+      document.getElementById('landing-page').hidden = true;
       document.getElementById('auth-modal').hidden = true;
       const shell = document.getElementById('app-shell');
       shell.inert = false;
       shell.hidden = false;
-      await startWorkspace();
+      startWorkspace();
       return true;
     },
 
@@ -4480,15 +4515,23 @@
       return { 'Content-Type': 'application/json' };
     },
 
-    showSignIn(message) {
-      const state = document.getElementById('auth-check-status');
-      state.textContent = message || '';
-      state.hidden = !message;
-      document.getElementById('auth-form').hidden = false;
-      document.getElementById('auth-modes').hidden = false;
-      document.title = 'Đăng nhập · Quesy';
-      this.switchTab('login');
-      document.getElementById('auth-input-email').focus();
+    showSignIn(mode) {
+      if (this.user || this.busy) return;
+      this.landingOpener = document.activeElement;
+      document.getElementById('landing-page').hidden = true;
+      document.getElementById('auth-modal').hidden = false;
+      this.switchTab(mode);
+      document.getElementById(mode === 'register' ? 'auth-input-fullname' : 'auth-input-email').focus();
+    },
+
+    showLanding() {
+      if (this.busy) return;
+      document.getElementById('auth-input-password').value = '';
+      document.getElementById('auth-modal').hidden = true;
+      document.getElementById('landing-page').hidden = false;
+      document.title = LANDING_TITLE;
+      const opener = this.landingOpener?.closest('#landing-page') ? this.landingOpener : document.getElementById('landing-login');
+      opener.focus();
     },
 
     switchTab(mode) {
@@ -4496,6 +4539,7 @@
       this.mode = mode === 'register' ? 'register' : 'login';
       const registering = this.mode === 'register';
       const title = registering ? 'Tạo tài khoản' : 'Đăng nhập';
+      document.title = title + ' · Quesy';
       const name = document.getElementById('auth-input-fullname');
       const password = document.getElementById('auth-input-password');
       document.getElementById('auth-modal-title').textContent = title;
@@ -4518,7 +4562,7 @@
 
     updateDemoOptions() {
       document.getElementById('auth-demo-options').hidden =
-        !this.demoEnabled || this.mode !== 'login' || document.getElementById('auth-form').hidden;
+        !this.demoEnabled || this.mode !== 'login';
     },
 
     showError(message = '') {
@@ -4549,6 +4593,8 @@
       document.getElementById('auth-check-status').hidden = true;
 
       try {
+        await this.sessionCheck;
+        if (this.user) return;
         const response = await window.fetch(API_BASE_URL + '/auth/' + this.mode, {
           method: 'POST',
           headers: this.getAuthHeaders(),

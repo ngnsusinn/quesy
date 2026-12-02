@@ -38,7 +38,7 @@ window.grading = (() => {
 
   function run(action) {
     const current = generation;
-    action().catch((error) => {
+    return action().catch((error) => {
       if (current === generation) status(error.message, true);
     });
   }
@@ -100,7 +100,7 @@ window.grading = (() => {
       return;
     }
     status('Đang tải danh sách lớp…');
-    run(() => loadClasses());
+    return run(() => loadClasses());
   }
 
   async function loadBook(id) {

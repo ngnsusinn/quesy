@@ -149,7 +149,7 @@
     open() {
       status('');
       const currentView = ++view;
-      refresh(currentView).catch(error => { if (currentView === view) status(error.message); });
+      return refresh(currentView).catch(error => { if (currentView === view) status(error.message); });
     },
     close() {
       view++;

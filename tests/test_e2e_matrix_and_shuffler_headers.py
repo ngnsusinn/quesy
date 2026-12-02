@@ -322,7 +322,7 @@ def test_login_gate_and_shared_forms_e2e(tmp_path):
     try:
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(executable_path=str(browser_path), headless=True)
-            context = browser.new_context(viewport={"width": 390, "height": 844})
+            context = browser.new_context(viewport={"width": 390, "height": 844}, service_workers="block")
             page = context.new_page()
             errors = []
             requests = []
@@ -333,14 +333,16 @@ def test_login_gate_and_shared_forms_e2e(tmp_path):
 
             for route in ("/", "/composer", "/matrix", "/shuffler", "/grading", "/bank"):
                 page.goto(base_url + route, wait_until="domcontentloaded")
-                expect(page.get_by_role("heading", name="Đăng nhập")).to_be_visible()
-                expect(page.locator("#auth-form")).to_be_visible()
+                expect(page.locator("#landing-title")).to_be_visible()
+                expect(page.locator("#auth-form")).to_be_hidden()
                 expect(page.locator("#app-shell")).to_be_hidden()
             assert not any("/api/v1/" in url and "/api/v1/auth/" not in url for url in requests)
 
-            page.get_by_role("button", name="Đăng ký", exact=True).click()
+            page.get_by_role("button", name="Tạo tài khoản", exact=True).click()
             expect(page.locator("#auth-form").get_by_label("Họ và tên", exact=True)).to_be_visible()
             expect(page.get_by_label("Mật khẩu", exact=True)).to_have_attribute("autocomplete", "new-password")
+            page.get_by_role("button", name="Về trang giới thiệu", exact=True).click()
+            expect(page.locator("#landing-title")).to_be_visible()
             page.get_by_role("button", name="Đăng nhập", exact=True).click()
             page.get_by_label("Email", exact=True).fill(credentials["email"])
             page.get_by_label("Mật khẩu", exact=True).fill("wrong-password")
@@ -353,6 +355,8 @@ def test_login_gate_and_shared_forms_e2e(tmp_path):
             password.press("Enter")
             expect(page).to_have_url(base_url + "/bank")
             expect(page.locator("#tab-itembank")).to_be_visible()
+            expect(page.locator("#bank-filter-format")).to_be_hidden()
+            expect(page.locator("#bank-filter-cognitive")).to_be_hidden()
             assert page.evaluate("localStorage.getItem('quesy_token')") is None
             page.locator("#auth-profile-trigger").focus()
             expect(page.locator("#auth-profile-trigger")).to_be_focused()
@@ -373,15 +377,34 @@ def test_login_gate_and_shared_forms_e2e(tmp_path):
             expect(dialog).to_be_hidden()
             expect(opener).to_be_focused()
 
-            page.locator("#nav-btn-matrix").click()
+            page.set_viewport_size({"width": 320, "height": 844})
+            pending = []
+            page.route("**/api/v1/taxonomy/tree", lambda route: pending.append(route))
+            with page.expect_request("**/api/v1/taxonomy/tree"):
+                page.locator("#nav-btn-matrix").click()
+            expect(page.locator("#page-loading")).to_be_visible()
             title = page.get_by_label("Tên kỳ thi / bài thi", exact=True)
+            expect(title).to_be_hidden()
+            assert pending
+            pending.pop().continue_()
+            page.unroute("**/api/v1/taxonomy/tree")
             expect(title).to_be_visible()
+            expect(page.locator("#page-loading")).to_be_hidden()
+            preset = page.locator("#matrix-select-preset")
+            assert preset.bounding_box()["height"] == title.bounding_box()["height"]
             page.locator("#nav-btn-shuffler").click()
             selector = page.get_by_label("Đề gốc đã lưu", exact=True)
             expect(selector).to_be_visible()
             assert title.evaluate("el => getComputedStyle(el).borderRadius") == selector.evaluate(
                 "el => getComputedStyle(el).borderRadius"
             )
+            page.locator("#nav-btn-digitize").click()
+            mode = page.locator("#studio-digitize-mode")
+            choose = page.locator("#btn-digitize-choose")
+            expect(mode).to_be_visible()
+            assert mode.bounding_box()["height"] == choose.bounding_box()["height"]
+            mode.select_option("test_2pass")
+            assert mode.bounding_box()["height"] == choose.bounding_box()["height"]
             page.locator("#nav-btn-grading").click()
             expect(page.get_by_label("Lớp học", exact=True)).to_be_visible()
             page.screenshot(path=str(tmp_path / "mobile-grading.png"))
@@ -395,8 +418,8 @@ def test_login_gate_and_shared_forms_e2e(tmp_path):
             expect(second_tab.locator("#tab-matrix")).to_be_visible()
             page.get_by_role("button", name="Tài khoản", exact=True).click()
             page.get_by_role("button", name="Đăng xuất", exact=True).click()
-            expect(page.get_by_role("heading", name="Đăng nhập")).to_be_visible()
-            expect(second_tab.locator("#auth-form")).to_be_visible()
+            expect(page.locator("#landing-title")).to_be_visible()
+            expect(second_tab.locator("#landing-title")).to_be_visible()
             expect(second_tab.locator("#app-shell")).to_be_hidden()
             assert not errors
             browser.close()

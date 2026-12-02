@@ -384,8 +384,13 @@
         bind();
         bound = true;
       }
-      run(null, () => Promise.all([loadAccounts(), loadTaxonomy(), loadServices(), loadJobs(), loadBackups(), loadAudit()])
-        .then(() => ''));
+      return run(null, async () => {
+        const results = await Promise.allSettled([
+          loadAccounts(), loadTaxonomy(), loadServices(), loadJobs(), loadBackups(), loadAudit(),
+        ]);
+        const failure = results.find(result => result.status === 'rejected');
+        if (failure) throw failure.reason;
+      });
     },
   };
 })();
