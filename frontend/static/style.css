@@ -272,6 +272,105 @@ textarea:not(#composer-chat-input):not(#composer-editor-input) {
 
 :is(.apple-input, .apple-select):hover:not(:disabled) { border-color: var(--color-text-muted); }
 
+@supports (appearance: base-select) and selector(select::picker(select)) {
+  .apple-select:not([multiple]):is(:not([size]), [size="1"]),
+  .apple-select:not([multiple]):is(:not([size]), [size="1"])::picker(select) {
+    appearance: base-select;
+  }
+
+  .apple-select:not([multiple]):is(:not([size]), [size="1"]) {
+    gap: var(--space-2);
+    background-image: none;
+    padding-inline-end: .875rem !important;
+  }
+
+  .apple-select::picker-icon {
+    content: "";
+    flex: none;
+    inline-size: .45rem;
+    block-size: .45rem;
+    align-self: center;
+    border: solid var(--color-text-muted);
+    border-width: 0 1.5px 1.5px 0;
+    rotate: 45deg;
+    translate: 0 -1px;
+  }
+
+  .apple-select:open:not(:disabled) {
+    border-color: var(--color-focus);
+  }
+
+  .apple-select:open::picker-icon {
+    border-color: var(--color-primary);
+    rotate: 225deg;
+    translate: 0 1px;
+  }
+
+  .apple-select::picker(select) {
+    box-sizing: border-box;
+    max-inline-size: calc(100vw - 2rem);
+    max-block-size: min(20rem, 48dvh);
+    padding: .25rem;
+    margin-block: .25rem;
+    border: 1px solid var(--color-border);
+    border-radius: var(--panel-radius);
+    background: var(--color-surface);
+    color: var(--color-text);
+    box-shadow: var(--shadow-raised);
+    font: inherit;
+    overflow: auto;
+    overscroll-behavior: contain;
+  }
+
+  .apple-select option {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-block-size: 2.25rem;
+    padding: .45rem .65rem;
+    border-radius: var(--control-radius);
+    line-height: 1.3;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+  }
+
+  .apple-select option:enabled:hover:not(:checked) {
+    background: var(--surface-muted);
+  }
+
+  .apple-select option:checked {
+    background: var(--accent-muted);
+    color: var(--color-primary-dark);
+    font-weight: 600;
+  }
+
+  .apple-select option::checkmark {
+    order: 1;
+    margin-inline-start: auto;
+    color: var(--color-primary);
+  }
+
+  .apple-select option:focus-visible {
+    outline: 2px solid var(--color-focus);
+    outline-offset: -2px;
+  }
+
+  .apple-select option:disabled,
+  .apple-select option[value=""]:only-child {
+    background: none;
+    color: var(--color-text-muted);
+    font-weight: 400;
+  }
+
+  .apple-select option:disabled { cursor: not-allowed; }
+  .apple-select option[value=""]:only-child::checkmark { display: none; }
+
+  @media (pointer: coarse) {
+    .apple-select option { min-block-size: var(--touch-size); }
+  }
+}
+
 :is(input, textarea)::placeholder { color: var(--color-text-muted); }
 
 :is(input, select, textarea):focus-visible:where(:not(#composer-compact-input, #composer-chat-input, #composer-editor-input)) {
