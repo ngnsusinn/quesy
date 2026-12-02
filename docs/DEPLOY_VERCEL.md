@@ -8,29 +8,35 @@ có trong Dockerfile. Giao diện và API chạy cùng origin. Tectonic chạy t
 
 - **MySQL/MariaDB** truy cập được từ Vercel. Dùng `DATABASE_URL` với TLS. Với CA riêng,
   đặt thêm `DATABASE_SSL_CA_PEM`.
-- **AWS S3** với bucket riêng tư dành cho Quesy. Cấp `s3:ListBucket` trên bucket
-  và quyền đọc, ghi, xóa, hủy multipart upload trong prefix Quesy. Thêm lifecycle xóa
-  `quesy/incoming/` sau ít nhất một ngày. Có thể đặt lifecycle riêng cho
-  `quesy/composer/` nếu muốn tự dọn PDF xem trước.
+- **Cloudflare R2** với bucket riêng tư dành cho Quesy. Trong Cloudflare Dashboard,
+  mở **R2 Object Storage → API Tokens → Manage**. Tạo R2 API token có quyền
+  **Object Read & Write**, giới hạn trong bucket Quesy. Lưu **Access Key ID** và
+  **Secret Access Key**. Thêm lifecycle xóa `quesy/incoming/` sau ít nhất một ngày.
+  [Tạo API token R2](https://developers.cloudflare.com/r2/api/tokens/)
 - **Upstash QStash** để chuyển tác vụ số hóa tới container và thử lại khi lần chạy
   bị gián đoạn. Lấy token và hai signing key từ QStash.
 - **Tectonic** truy cập được từ Vercel. `LATEX_API_URL` là địa chỉ đầy đủ tới
   endpoint `/compile`. Dùng HTTPS nếu server đi qua Internet.
 
-Cấu hình CORS của bucket cho các origin Quesy được phép upload và đọc PDF. Thay địa
-chỉ mẫu bằng domain thực tế, thêm origin Preview khi cần kiểm thử.
+Mở **R2 → bucket → Settings → CORS Policy** và dùng cấu hình sau cho domain
+Production. Thêm origin Preview khi cần kiểm thử.
+[Hướng dẫn CORS của R2](https://developers.cloudflare.com/r2/buckets/cors/)
 
 ```json
 [
   {
-    "AllowedOrigins": ["https://quesy.example.com"],
-    "AllowedMethods": ["POST", "GET", "HEAD"],
-    "AllowedHeaders": ["*"],
+    "AllowedOrigins": ["https://quesy.vercel.app"],
+    "AllowedMethods": ["PUT", "GET", "HEAD"],
+    "AllowedHeaders": ["Content-Type", "Range"],
     "ExposeHeaders": ["Accept-Ranges", "Content-Range", "Content-Length", "ETag"],
     "MaxAgeSeconds": 300
   }
 ]
 ```
+
+Nếu đang dùng Amazon S3, để trống `QUESY_S3_ENDPOINT_URL`, dùng region AWS
+và cho phép `POST` thay cho `PUT` trong CORS. Khi chuyển bucket đã có dữ liệu
+sang R2, sao chép các object giữ nguyên key và giữ cùng `QUESY_S3_PREFIX`.
 
 ## 2. Khởi tạo cơ sở dữ liệu
 
@@ -45,7 +51,7 @@ python -m scripts.prepare_vercel
 
 Với dữ liệu đang dùng trên Docker, dừng ghi tệp trong lúc chuyển, sao lưu MySQL và
 thư mục storage, rồi chạy lệnh sau trên máy có bản sao thư mục storage. Đặt thêm
-các biến S3 giống môi trường Vercel. Lệnh tải tệp lên S3 và cập nhật đường dẫn cho
+các biến lưu trữ giống môi trường Vercel. Lệnh tải tệp lên bucket và cập nhật đường dẫn cho
 các tác vụ cũ có tệp tương ứng.
 
 ```bash
@@ -66,13 +72,18 @@ Trong Project Settings, đặt các biến sau cho môi trường tương ứng.
 | `SECRET_KEY` | Chuỗi bí mật ngẫu nhiên từ 32 ký tự, dùng chung giữa các instance |
 | `DATABASE_URL` | DSN MySQL/MariaDB, cùng database đã khởi tạo |
 | `LATEX_API_URL` | URL đầy đủ của server Tectonic, ví dụ `https://tectonic.example.com/compile` |
-| `QUESY_S3_BUCKET`, `QUESY_S3_REGION` | Tên bucket và region AWS |
-| `QUESY_S3_ACCESS_KEY_ID`, `QUESY_S3_SECRET_ACCESS_KEY` | Thông tin xác thực Amazon S3 |
+| `QUESY_S3_ENDPOINT_URL` | URL S3 API của tài khoản Cloudflare, ví dụ `https://<ACCOUNT_ID>.r2.cloudflarestorage.com` |
+| `QUESY_S3_BUCKET` | Tên bucket R2 |
+| `QUESY_S3_REGION` | `auto` cho R2 |
+| `QUESY_S3_ACCESS_KEY_ID`, `QUESY_S3_SECRET_ACCESS_KEY` | Access Key ID và Secret Access Key của R2 API token |
 | `QUESY_S3_PREFIX` | Mặc định `quesy`. Dùng prefix riêng cho Preview |
 | `QSTASH_TOKEN`, `QSTASH_CURRENT_SIGNING_KEY`, `QSTASH_NEXT_SIGNING_KEY` | Thông tin xác thực QStash |
 | `QUESY_PUBLIC_URL` | Origin HTTPS mà QStash gọi tới. Mặc định dùng domain Vercel của môi trường |
 | `VERCEL_AUTOMATION_BYPASS_SECRET` | Dùng system variable tự động của Vercel nếu deployment có Protection |
 | `AI_PROVIDER`, `AI_API_KEY`, `AI_MODEL`, `AI_BASE_URL` | Cấu hình nhà cung cấp AI nếu cần số hóa bằng AI |
+
+Dùng endpoint cấp tài khoản trong mục **S3 API** của Cloudflare, với tên bucket
+đặt riêng trong `QUESY_S3_BUCKET`.
 
 Giữ mặc định Container port 80 và Function duration 300 giây. Chọn vùng Function
 gần cơ sở dữ liệu. Dùng cơ sở dữ liệu riêng nếu bật Preview có quyền ghi.

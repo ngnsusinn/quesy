@@ -54,7 +54,7 @@ def import_storage(directory: Path):
             if job.status in {"PENDING", "PROCESSING"}:
                 job.status = "FAILED"
                 job.error_message = "Tác vụ bị gián đoạn khi chuyển môi trường. Hãy số hóa lại."
-    print(f"Đã nhập {len(imported)} tệp vào S3.")
+    print(f"Đã nhập {len(imported)} tệp vào bucket.")
 
 
 def main():

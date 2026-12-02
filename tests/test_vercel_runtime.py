@@ -3,6 +3,7 @@ import hashlib
 import json
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
+from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 import jwt
@@ -26,8 +27,8 @@ class MemoryStore:
     def __init__(self):
         self.data = {}
 
-    def upload_form(self, key, size):
-        return {"url": "https://s3.example.com/", "fields": {"key": key, "size": size}}
+    def upload_target(self, key, size):
+        return {"url": "https://s3.example.com/", "method": "POST", "fields": {"key": key, "size": size}}
 
     def info(self, key):
         if key in self.data:
@@ -189,18 +190,62 @@ def test_compiled_pdf_survives_scratch_directory_removal(vercel, monkeypatch):
 
 
 def test_s3_upload_policy_uses_private_key_and_limits_file_size(monkeypatch):
+    monkeypatch.delenv("QUESY_S3_ENDPOINT_URL", raising=False)
     monkeypatch.setenv("QUESY_S3_REGION", "us-east-1")
     monkeypatch.setenv("QUESY_S3_ACCESS_KEY_ID", "local-test-key")
     monkeypatch.setenv("QUESY_S3_SECRET_ACCESS_KEY", "local-test-secret")
     monkeypatch.setenv("QUESY_S3_PREFIX", "test")
     monkeypatch.setattr(object_storage, "OBJECT_BUCKET", "quesy-local-test")
     store = object_storage.BlobStore()
-    form = store.upload_form("incoming/user/digitize/file", 500_000)
+    form = store.upload_target("incoming/user/digitize/file", 500_000)
+    assert form["method"] == "POST"
     policy = json.loads(base64.b64decode(form["fields"]["policy"]))
     assert form["url"].startswith("https://")
     assert ["content-length-range", 1, 500_000] in policy["conditions"]
     assert {"key": "test/incoming/user/digitize/file"} in policy["conditions"]
     assert all("acl" not in condition for condition in policy["conditions"])
+
+
+def test_r2_upload_and_preview_sign_against_the_account_endpoint(monkeypatch):
+    endpoint = "https://1234567890abcdef1234567890abcdef.r2.cloudflarestorage.com"
+    monkeypatch.setenv("QUESY_S3_ENDPOINT_URL", endpoint + "/")
+    monkeypatch.setenv("QUESY_S3_REGION", "auto")
+    monkeypatch.setenv("QUESY_S3_ACCESS_KEY_ID", "local-test-key")
+    monkeypatch.setenv("QUESY_S3_SECRET_ACCESS_KEY", "local-test-secret")
+    monkeypatch.setenv("QUESY_S3_PREFIX", "test")
+    monkeypatch.setattr(object_storage, "OBJECT_BUCKET", "quesy-local-test")
+
+    store = object_storage.BlobStore()
+    key = "incoming/user/digitize/file"
+    target = store.upload_target(key, 500_000)
+    assert target["method"] == "PUT"
+    assert target["headers"] == {"Content-Type": "application/octet-stream"}
+    url = urlsplit(target["url"])
+    assert url.hostname == urlsplit(endpoint).hostname
+    assert url.path == f"/quesy-local-test/test/{key}"
+    params = parse_qs(url.query)
+    assert "/auto/s3/aws4_request" in params["X-Amz-Credential"][0]
+    assert params["X-Amz-SignedHeaders"] == ["content-length;content-type;host"]
+    assert params["X-Amz-Expires"] == ["900"]
+
+    response = store.redirect("composer/user/preview.pdf", media_type="application/pdf")
+    assert response.status_code == 307
+    assert response.headers["Cache-Control"] == "private, no-store"
+    redirect = urlsplit(response.headers["Location"])
+    assert redirect.hostname == url.hostname
+    assert redirect.path == "/quesy-local-test/test/composer/user/preview.pdf"
+    assert not any(key.startswith("response-") for key in parse_qs(redirect.query))
+
+
+def test_r2_requires_the_s3_api_endpoint(monkeypatch):
+    monkeypatch.setenv("QUESY_S3_REGION", "auto")
+    monkeypatch.delenv("QUESY_S3_ENDPOINT_URL", raising=False)
+    with pytest.raises(RuntimeError, match="QUESY_S3_ENDPOINT_URL"):
+        object_storage.storage_endpoint()
+
+    monkeypatch.setenv("QUESY_S3_ENDPOINT_URL", "https://account.r2.cloudflarestorage.com/bucket")
+    with pytest.raises(RuntimeError, match="origin HTTPS"):
+        object_storage.storage_endpoint()
 
 
 def test_admin_backup_uses_durable_files(vercel):

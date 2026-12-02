@@ -1761,10 +1761,16 @@
       });
       const target = await prepared.json();
       if (!prepared.ok) throw digitizeResponseError(target, 'Không thể chuẩn bị tải tệp.');
-      const form = new FormData();
-      Object.entries(target.fields).forEach(([name, value]) => form.append(name, value));
-      form.append('file', file);
-      const response = await fetch(target.url, { method: 'POST', body: form, credentials: 'omit' });
+      let upload;
+      if (target.method === 'PUT') {
+        upload = { method: 'PUT', headers: target.headers, body: file };
+      } else {
+        const form = new FormData();
+        Object.entries(target.fields).forEach(([name, value]) => form.append(name, value));
+        form.append('file', file);
+        upload = { method: 'POST', body: form };
+      }
+      const response = await fetch(target.url, { ...upload, credentials: 'omit' });
       if (!response.ok) throw new Error('Không tải được tệp lên. Hãy thử lại.');
       staged.push({ id: target.id, filename: file.name });
     }

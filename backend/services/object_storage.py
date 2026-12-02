@@ -4,6 +4,7 @@ import mimetypes
 import os
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
+from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -26,6 +27,20 @@ UPLOAD_LIMITS = {
 MIB = 1024 * 1024
 
 
+def storage_endpoint() -> str | None:
+    endpoint = os.getenv("QUESY_S3_ENDPOINT_URL", "").strip()
+    if not endpoint:
+        if os.getenv("QUESY_S3_REGION") == "auto":
+            raise RuntimeError("Cần cấu hình QUESY_S3_ENDPOINT_URL cho Cloudflare R2.")
+        return None
+
+    url = urlsplit(endpoint)
+    if (url.scheme != "https" or not url.hostname or url.username is not None
+            or url.path not in {"", "/"} or url.query or url.fragment):
+        raise RuntimeError("QUESY_S3_ENDPOINT_URL phải là origin HTTPS của S3 API.")
+    return endpoint.rstrip("/")
+
+
 class BlobStore:
     def __init__(self):
         import boto3
@@ -33,11 +48,20 @@ class BlobStore:
 
         self.bucket = OBJECT_BUCKET
         self.prefix = os.getenv("QUESY_S3_PREFIX", "quesy").strip("/")
+        self.endpoint = storage_endpoint()
+        config = Config(signature_version="s3v4", connect_timeout=5, read_timeout=30)
+        if self.endpoint:
+            # R2 supports path-style S3 requests and only a subset of AWS checksum options.
+            config = config.merge(Config(
+                s3={"addressing_style": "path"},
+                request_checksum_calculation="when_required",
+                response_checksum_validation="when_required",
+            ))
         self.client = boto3.client(
-            "s3", region_name=os.getenv("QUESY_S3_REGION"),
+            "s3", region_name=os.getenv("QUESY_S3_REGION"), endpoint_url=self.endpoint,
             aws_access_key_id=os.getenv("QUESY_S3_ACCESS_KEY_ID"),
             aws_secret_access_key=os.getenv("QUESY_S3_SECRET_ACCESS_KEY"),
-            config=Config(signature_version="s3v4", connect_timeout=5, read_timeout=30),
+            config=config,
         )
 
     def key(self, key: str) -> str:
@@ -60,11 +84,23 @@ class BlobStore:
             for entry in page.get("Contents", []):
                 yield entry["Key"][skip:], entry
 
-    def upload_form(self, key: str, limit: int):
-        return self.client.generate_presigned_post(
+    def upload_target(self, key: str, size: int):
+        if self.endpoint:
+            content_type = "application/octet-stream"
+            # The browser sets Content-Length when Fetch sends a File as the request body.
+            url = self.client.generate_presigned_url(
+                "put_object", Params={
+                    "Bucket": self.bucket, "Key": self.key(key),
+                    "ContentLength": size, "ContentType": content_type,
+                }, ExpiresIn=900, HttpMethod="PUT",
+            )
+            return {"url": url, "method": "PUT", "headers": {"Content-Type": content_type}}
+
+        form = self.client.generate_presigned_post(
             Bucket=self.bucket, Key=self.key(key),
-            Conditions=[["content-length-range", 1, limit]], ExpiresIn=900,
+            Conditions=[["content-length-range", 1, size]], ExpiresIn=900,
         )
+        return {"method": "POST", **form}
 
     def put_file(self, key: str, path: Path):
         with path.open("rb") as stream:
@@ -98,7 +134,7 @@ class BlobStore:
 
     def redirect(self, key: str, *, method: str = "GET", media_type: str | None = None):
         params = {"Bucket": self.bucket, "Key": self.key(key)}
-        if method == "GET":
+        if method == "GET" and not self.endpoint:
             params["ResponseCacheControl"] = "private, no-store"
             if media_type:
                 params["ResponseContentType"] = media_type
@@ -150,7 +186,7 @@ def prepare_upload(payload: UploadRequest, user: User = Depends(get_current_acti
     if payload.size > max_bytes:
         raise HTTPException(413, "Tệp tải lên vượt quá dung lượng cho phép.")
     upload_id = uuid4()
-    return {"id": str(upload_id), **store.upload_form(
+    return {"id": str(upload_id), **store.upload_target(
         staging_key(user.id, payload.purpose, upload_id), payload.size,
     )}
 

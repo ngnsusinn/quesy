@@ -18,7 +18,7 @@ from backend.config import OBJECT_BUCKET, SERVERLESS, settings
 from backend.database import SessionLocal
 from backend.models import AIDigitizeJob
 from backend.services.admin_settings import load_service_profiles, reset_service_profiles, set_service_profiles
-from backend.services.object_storage import IMAGE_TYPES, object_store
+from backend.services.object_storage import IMAGE_TYPES, object_store, storage_endpoint
 
 router = APIRouter(include_in_schema=False)
 JOB_PATH = "/api/v1/internal/digitize/run"
@@ -40,6 +40,7 @@ def validate_hosted_settings():
         raise RuntimeError("Đặt ENABLE_DEMO_ACCOUNTS=false trên Vercel.")
     if missing:
         raise RuntimeError("Thiếu cấu hình Vercel: " + ", ".join(missing))
+    storage_endpoint()
     latex_url = urlparse(os.environ["LATEX_API_URL"])
     if latex_url.scheme not in {"http", "https"} or not latex_url.hostname:
         raise RuntimeError("LATEX_API_URL phải là URL HTTP hoặc HTTPS.")
