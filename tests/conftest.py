@@ -4,8 +4,7 @@ Ensures deterministic environment variables for AI provider across local and CI 
 """
 
 import os
-from pathlib import Path
-from tempfile import TemporaryDirectory
+from uuid import uuid4
 
 import pytest
 
@@ -15,15 +14,11 @@ os.environ.setdefault("AI_API_KEY", "")
 os.environ.setdefault("ENABLE_DEMO_ACCOUNTS", "true")
 os.environ.setdefault("PYTHONPATH", ".")
 
-# Set the test database before importing any module that loads the app configuration.
-_test_database = None
+# Never use the configured application database for tests.
 os.environ["ENVIRONMENT"] = "test"
-if not os.environ.get("QUESY_TEST_DATABASE_URL"):
-    _test_database = TemporaryDirectory(prefix="quesy-pytest-")
-    db_path = Path(_test_database.name) / "quesy.db"
-    os.environ["QUESY_TEST_DATABASE_URL"] = f"sqlite:///{db_path.as_posix()}"
+os.environ["QUESY_TEST_MONGODB_DATABASE"] = f"quesy_test_{uuid4().hex}"
 
-from backend.database import SessionLocal, init_db
+from backend.database import SessionLocal, get_database, init_db
 from backend.seed_data import seed_database
 from backend.services.ai_provider_service import default_ai_provider_service
 
@@ -35,11 +30,19 @@ def pytest_configure(config):
 
 
 def pytest_unconfigure(config):
-    if _test_database:
-        from backend.database import engine
+    database = get_database()
+    database.client.drop_database(database.name)
+    database.client.close()
 
-        engine.dispose()
-        _test_database.cleanup()
+
+@pytest.fixture(scope="module")
+def isolated_database():
+    database = get_database().client[f"quesy_test_{uuid4().hex}"]
+    init_db(database)
+    try:
+        yield database
+    finally:
+        database.client.drop_database(database.name)
 
 
 @pytest.fixture(autouse=True)

@@ -8,9 +8,8 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import Response
 from openpyxl.utils.exceptions import InvalidFileException
 from pydantic import BaseModel, Field, StringConstraints, ValidationError
-from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from backend.mongo import MongoSession as Session
 from xml.etree.ElementTree import ParseError
 
 from backend.database import get_db
@@ -58,23 +57,19 @@ class Submission(AnswerEntry):
 
 
 def get_classroom(classroom_id, teacher, db):
-    classroom = db.scalar(
-        select(Classroom).join(ClassroomOwner).where(
-            Classroom.id == classroom_id, ClassroomOwner.user_id == teacher.id,
-        )
-    )
+    owner = db.query(ClassroomOwner).filter_by(classroom_id=classroom_id, user_id=teacher.id).first()
+    classroom = db.get(Classroom, classroom_id) if owner else None
     if classroom is None:
         raise HTTPException(404, "Không tìm thấy lớp học.")
     return classroom
 
 
 def get_session(session_id, teacher, db):
-    session = db.scalar(
-        select(GradingSession).join(
-            ClassroomOwner, ClassroomOwner.classroom_id == GradingSession.classroom_id,
-        ).where(GradingSession.id == session_id, ClassroomOwner.user_id == teacher.id)
-    )
-    if session is None:
+    session = db.get(GradingSession, session_id)
+    owner = db.query(ClassroomOwner).filter_by(
+        classroom_id=session.classroom_id, user_id=teacher.id,
+    ).first() if session else None
+    if owner is None:
         raise HTTPException(404, "Không tìm thấy kỳ chấm.")
     return session
 
@@ -88,12 +83,9 @@ def session_summary(session, exam_title):
 
 
 def class_results(session, db):
-    records = db.execute(
-        select(Student, GradedSubmission).outerjoin(
-            GradedSubmission,
-            (GradedSubmission.student_id == Student.id) & (GradedSubmission.session_id == session.id),
-        ).where(Student.classroom_id == session.classroom_id).order_by(Student.student_code)
-    )
+    students = db.query(Student).filter_by(classroom_id=session.classroom_id).order_by(Student.student_code)
+    submissions = {row.student_id: row for row in db.query(GradedSubmission).filter_by(session_id=session.id)}
+    records = ((student, submissions.get(student.id)) for student in students)
     return [
         {
             "id": student.id, "student_code": student.student_code, "full_name": student.full_name,
@@ -108,10 +100,9 @@ def class_results(session, db):
 
 @router.get("/classrooms")
 def list_classrooms(teacher: Teacher, db: Database):
-    classrooms = db.scalars(
-        select(Classroom).join(ClassroomOwner).where(
-            ClassroomOwner.user_id == teacher.id,
-        ).order_by(Classroom.name, Classroom.academic_year.desc())
+    classroom_ids = [value for value, in db.query(ClassroomOwner.classroom_id).filter_by(user_id=teacher.id)]
+    classrooms = db.query(Classroom).filter(Classroom.id.in_(classroom_ids)).order_by(
+        Classroom.name, Classroom.academic_year.desc(),
     )
     return [classroom_info(classroom) for classroom in classrooms]
 
@@ -127,11 +118,8 @@ def create_classroom(payload: NewClassroom, teacher: Teacher, db: Database):
 
 
 def save_roster(classroom, entries, db):
-    # Serialize roster updates per class on SQLite and PostgreSQL.
-    db.execute(
-        update(Classroom).where(Classroom.id == classroom.id).values(name=Classroom.name)
-    )
-    previous = {student.student_code: student for student in classroom.students}
+    db.lock(f"roster:{classroom.id}")
+    previous = {student.student_code: student for student in db.query(Student).filter_by(classroom_id=classroom.id)}
     if len(entries) != len({entry.student_code for entry in entries}):
         raise HTTPException(422, "Danh sách có số báo danh trùng nhau.")
     for entry in entries:
@@ -201,26 +189,26 @@ def import_roster_data(classroom: Classroom, db: Session, filename: str, data: b
 @router.get("/classrooms/{classroom_id}/sessions")
 def list_sessions(classroom_id: str, teacher: Teacher, db: Database):
     get_classroom(classroom_id, teacher, db)
-    rows = db.execute(
-        select(GradingSession, MasterExam.title).join(MasterExam).where(
-            GradingSession.classroom_id == classroom_id,
-        ).order_by(MasterExam.title)
-    )
-    return [session_summary(session, title) for session, title in rows]
+    sessions = db.query(GradingSession).filter_by(classroom_id=classroom_id).all()
+    exams = db.query(MasterExam).filter(MasterExam.id.in_([row.master_exam_id for row in sessions]))
+    titles = {exam.id: exam.title for exam in exams}
+    return sorted((session_summary(row, titles[row.master_exam_id]) for row in sessions),
+                  key=lambda row: row["title"].casefold())
 
 
 @router.post("/sessions", status_code=201)
 def create_session(payload: NewSession, teacher: Teacher, db: Database):
     classroom = get_classroom(payload.classroom_id, teacher, db)
-    existing_query = select(GradingSession).where(
-        GradingSession.classroom_id == classroom.id, GradingSession.master_exam_id == payload.master_exam_id,
+    existing_query = db.query(GradingSession).filter_by(
+        classroom_id=classroom.id, master_exam_id=payload.master_exam_id,
     )
-    existing = db.scalar(existing_query)
+    existing = existing_query.first()
     if existing:
         return session_summary(existing, db.get(MasterExam, existing.master_exam_id).title)
-    master = db.scalar(select(MasterExam).where(MasterExam.id == payload.master_exam_id, MasterExam.owner_id == teacher.id))
+    master = db.query(MasterExam).filter_by(id=payload.master_exam_id, owner_id=teacher.id).first()
     if master is None:
         raise HTTPException(404, "Không tìm thấy đề gốc.")
+    db.prefetch([master], "variants.items", "items.question.options", "items.question.sub_statements")
     try:
         keys = snapshot_answer_keys(master)
     except ValueError as exc:
@@ -231,7 +219,7 @@ def create_session(payload: NewSession, teacher: Teacher, db: Database):
         db.commit()
     except IntegrityError:
         db.rollback()
-        session = db.scalar(existing_query)
+        session = existing_query.first()
         if session is None:
             raise
     return session_summary(session, master.title)
@@ -286,12 +274,10 @@ def save_submission(session_id: str, student_id: str, payload: Submission, teach
     }
     conflict = HTTPException(409, "Bài đã được cập nhật. Hãy tải lại kỳ chấm trước khi lưu lại.")
     if payload.revision:
-        changed = db.execute(
-            update(GradedSubmission).where(
-                GradedSubmission.session_id == session.id,
-                GradedSubmission.student_id == student.id,
-                GradedSubmission.revision == payload.revision,
-            ).values(**values)
+        changed = db.update(
+            GradedSubmission, GradedSubmission.session_id == session.id,
+            GradedSubmission.student_id == student.id, GradedSubmission.revision == payload.revision,
+            values=values,
         )
         if changed.rowcount != 1:
             raise conflict
@@ -372,12 +358,8 @@ def scan_answer_sheet_data(session: GradingSession, db: Session, data: bytes):
         scan = scan_sheet(data, session.answer_keys)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
-    student = db.scalar(
-        select(Student).where(
-            Student.classroom_id == session.classroom_id,
-            Student.student_code == scan["student_code"],
-        )
-    ) if scan["student_code"] else None
+    student = db.query(Student).filter_by(classroom_id=session.classroom_id,
+                                          student_code=scan["student_code"]).first() if scan["student_code"] else None
     if student is None and scan["student_code"]:
         scan["warnings"].append("Số báo danh đọc được chưa có trong danh sách lớp.")
     scan["student_id"] = student.id if student else None

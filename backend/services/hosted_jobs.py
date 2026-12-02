@@ -11,7 +11,7 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ValidationError
-from sqlalchemy import and_, or_, update
+from sqlalchemy import and_, or_
 from starlette.concurrency import run_in_threadpool
 
 from backend.config import OBJECT_BUCKET, SERVERLESS, settings
@@ -111,10 +111,10 @@ class HostedJobFiles:
 
     def update(self, **fields):
         with SessionLocal.begin() as db:
-            result = db.execute(update(AIDigitizeJob).where(
-                AIDigitizeJob.id == self.id, AIDigitizeJob.execution_token == self.token,
-                AIDigitizeJob.status == "PROCESSING",
-            ).values(**fields))
+            result = db.update(
+                AIDigitizeJob, AIDigitizeJob.id == self.id, AIDigitizeJob.execution_token == self.token,
+                AIDigitizeJob.status == "PROCESSING", values=fields,
+            )
             return result.rowcount == 1
 
     def progress(self, percent: int, stage: str):
@@ -171,20 +171,20 @@ def consume_job(job_id: str):
     token = str(uuid4())
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     with SessionLocal.begin() as db:
-        claimed = db.execute(update(AIDigitizeJob).where(
-            AIDigitizeJob.id == job_id,
+        claimed = db.update(
+            AIDigitizeJob, AIDigitizeJob.id == job_id,
             AIDigitizeJob.file_path.like("uploads/%"),
             or_(AIDigitizeJob.status == "PENDING", and_(
                 AIDigitizeJob.status == "PROCESSING", AIDigitizeJob.execution_until <= now,
             )),
-        ).values(status="PROCESSING", execution_token=token, execution_until=now + LEASE_TIME,
-                 progress_percent=0, progress_stage="Đang chuẩn bị tài liệu."))
+            values={"status": "PROCESSING", "execution_token": token, "execution_until": now + LEASE_TIME,
+                    "progress_percent": 0, "progress_stage": "Đang chuẩn bị tài liệu."},
+        )
         job = db.get(AIDigitizeJob, job_id)
         if claimed.rowcount != 1:
             if job is not None and job.status == "PROCESSING":
                 raise HTTPException(503, "Tác vụ đang được xử lý.", headers={"Retry-After": "350"})
             return
-        db.expunge(job)
         profiles = load_service_profiles(db)
 
     profile_token = set_service_profiles(profiles)
@@ -242,12 +242,13 @@ class FailureMessage(BaseModel):
 
 def fail_undelivered_job(job_id: str):
     with SessionLocal.begin() as db:
-        db.execute(update(AIDigitizeJob).where(
-            AIDigitizeJob.id == job_id, AIDigitizeJob.file_path.like("uploads/%"),
+        db.update(
+            AIDigitizeJob, AIDigitizeJob.id == job_id, AIDigitizeJob.file_path.like("uploads/%"),
             AIDigitizeJob.status.in_(("PENDING", "PROCESSING")),
-        ).values(status="FAILED", execution_token=None, execution_until=None,
-                 progress_percent=0, progress_stage="Số hóa thất bại.",
-                 error_message="Tác vụ số hóa không hoàn tất sau nhiều lượt thử."))
+            values={"status": "FAILED", "execution_token": None, "execution_until": None,
+                    "progress_percent": 0, "progress_stage": "Số hóa thất bại.",
+                    "error_message": "Tác vụ số hóa không hoàn tất sau nhiều lượt thử."},
+        )
 
 
 @router.post(FAILURE_PATH, status_code=204)

@@ -2,7 +2,7 @@ from typing import List, Optional, Any, Dict
 from pydantic import BaseModel, Field, ConfigDict
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from backend.mongo import MongoSession as Session
 from backend.database import get_db
 from backend.services.admin_audit import record_admin_event
 from backend.services.auth_service import require_admin
@@ -380,6 +380,7 @@ def get_taxonomy_tree(
         ContentStrand.grade_id == grade_id
     ).order_by(ContentStrand.order_index).all()
 
+    db.prefetch(strands, "topics.lessons.learning_outcomes.problem_archetypes")
     strands_tree: List[TreeStrand] = []
 
     for st in strands:

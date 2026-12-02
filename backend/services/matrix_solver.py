@@ -1,7 +1,7 @@
 import random
 import uuid
 from typing import Dict, Any, List, Optional, Tuple, Set
-from sqlalchemy.orm import Session
+from backend.mongo import MongoSession as Session
 from sqlalchemy import not_
 from backend.models import ExamMatrix, MatrixItem, Question, MasterExam, MasterExamItem
 
@@ -25,13 +25,11 @@ def _get_excluded_question_ids(
     """
     excluded: Set[str] = set(exclude_question_ids or [])
     if exclude_exam_ids and db is not None:
-        used_items = (
-            db.query(MasterExamItem.question_id).join(MasterExam)
-            .filter(MasterExamItem.master_exam_id.in_(exclude_exam_ids), MasterExam.owner_id == owner_id)
-            .all()
-        )
-        for row in used_items:
-            excluded.add(row[0])
+        owned = [value for value, in db.query(MasterExam.id).filter(
+            MasterExam.id.in_(exclude_exam_ids), MasterExam.owner_id == owner_id,
+        )]
+        used_items = db.query(MasterExamItem.question_id).filter(MasterExamItem.master_exam_id.in_(owned))
+        excluded.update(value for value, in used_items)
     return excluded
 
 

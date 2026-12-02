@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
-from sqlalchemy.orm import Session
+from backend.mongo import MongoSession as Session
 from sqlalchemy.exc import IntegrityError
 from backend.config import settings
 from backend.database import get_db

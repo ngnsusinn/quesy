@@ -2,7 +2,7 @@ import re
 import random
 import uuid
 from typing import List, Dict, Any, Optional, Tuple
-from sqlalchemy.orm import Session
+from backend.mongo import MongoSession as Session
 from backend.models import MasterExam, MasterExamItem, ExamVariant, ExamVariantItem, Question, QuestionOption
 
 
@@ -188,7 +188,8 @@ def generate_shuffled_variants(
     3. Option Anchor Rule (RULE-02): position-dependent options locked at last position (D).
     4. Key Generator: derives exact answer key matrix across all variants.
     """
-    master_exam = db.query(MasterExam).filter(MasterExam.id == master_exam_id).first()
+    db.lock(f"exam:{master_exam_id}")
+    master_exam = db.get(MasterExam, master_exam_id)
     if not master_exam:
         raise ValueError(f"MasterExam with id '{master_exam_id}' not found.")
 
@@ -199,12 +200,12 @@ def generate_shuffled_variants(
         raise ValueError("Mã đề phải khác nhau.")
     if any(not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,19}", code) for code in variant_codes):
         raise ValueError("Mã đề chỉ gồm chữ cái, chữ số, dấu gạch ngang hoặc gạch dưới (tối đa 20 ký tự).")
+    db.prefetch([master_exam], "items.question.options", "items.question.sub_statements")
     if not master_exam.items:
         raise ValueError("Đề gốc chưa có câu hỏi để trộn.")
 
     # Delete existing variants if re-shuffling
     db.query(ExamVariant).filter(ExamVariant.master_exam_id == master_exam_id).delete()
-    db.flush()
 
     master_items = master_exam.items  # Ordered by section and order_index
 
@@ -220,11 +221,11 @@ def generate_shuffled_variants(
         variant_rng = random.Random(seed + v_idx) if seed is not None else random.Random()
 
         variant = ExamVariant(
+            id=str(uuid.uuid4()),
             master_exam_id=master_exam.id,
             variant_code=str(code)
         )
         db.add(variant)
-        db.flush()
 
         variant_order_index = 1
 
@@ -281,9 +282,6 @@ def generate_shuffled_variants(
         created_variants.append(variant)
 
     db.commit()
-    for v in created_variants:
-        db.refresh(v)
-
     return created_variants
 
 
@@ -318,6 +316,7 @@ def get_answer_key_matrix(master_exam_id: str, db: Session) -> Dict[str, Any]:
     if not master:
         raise ValueError(f"MasterExam with id '{master_exam_id}' not found.")
 
+    db.prefetch([master], "variants.items", "items.question.options", "items.question.sub_statements")
     variants = master.variants
     rows = answer_key_rows(master, variants)
     return {

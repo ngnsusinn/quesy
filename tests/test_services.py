@@ -14,13 +14,11 @@ import json
 import zipfile
 import pytest
 from pathlib import Path
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
+from backend.mongo import MongoSession
 
 import docx
 from docx.oxml.ns import qn
 
-from backend.database import Base
 from backend.models import (
     Grade, Subject, ContentStrand, Topic, Lesson,
     LearningOutcome, ProblemArchetype, Question, QuestionOption, SubStatement,
@@ -47,12 +45,9 @@ from backend.services.docx_exporter import (
 
 
 @pytest.fixture(scope="module")
-def test_db():
-    """Sets up an in-memory SQLite database session populated with taxonomy and test questions."""
-    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False})
-    Base.metadata.create_all(bind=engine)
-    Session = sessionmaker(autocommit=False, autoflush=False, bind=engine)
-    db = Session()
+def test_db(isolated_database):
+    """Sets up a MongoDB session populated with taxonomy and test questions."""
+    db = MongoSession(isolated_database)
 
     # 1. Taxonomy setup
     grade12 = Grade(id="grade-12", code="LOP12", name="Lớp 12")

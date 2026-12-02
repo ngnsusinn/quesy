@@ -43,9 +43,10 @@ class Settings:
     ENABLE_DEMO_ACCOUNTS: bool = os.getenv("ENABLE_DEMO_ACCOUNTS", "false").lower() in ("true", "1", "yes")
 
     # Database Configuration
-    DATABASE_URL: str = os.getenv("DATABASE_URL", "").strip()
-    DATABASE_SSL_CA_PEM: str = os.getenv("DATABASE_SSL_CA_PEM", "")
-    DATABASE_SSL_VERIFY_IDENTITY: bool = os.getenv("DATABASE_SSL_VERIFY_IDENTITY", "true").lower() != "false"
+    MONGODB_URI: str = os.getenv("MONGODB_URI", "").strip()
+    MONGODB_DATABASE: str = os.getenv("MONGODB_DATABASE", "").strip() or (
+        "quesy_preview" if os.getenv("VERCEL_ENV") == "preview" else "quesy"
+    )
 
     # Storage Paths
     BASE_DIR: Path = BASE_DIR

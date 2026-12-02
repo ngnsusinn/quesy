@@ -6,8 +6,9 @@ có trong Dockerfile. Giao diện và API chạy cùng origin. Tectonic chạy t
 
 ## 1. Chuẩn bị dịch vụ
 
-- **MySQL/MariaDB** truy cập được từ Vercel. Dùng `DATABASE_URL` với TLS. Với CA riêng,
-  đặt thêm `DATABASE_SSL_CA_PEM`.
+- **MongoDB Atlas** truy cập được từ Vercel. Đặt chuỗi kết nối TLS trong `MONGODB_URI`
+  và cấp quyền đọc, ghi cho database Quesy. Cấp quyền tạo chỉ mục cho tài khoản chạy
+  lệnh khởi tạo. [Kết nối MongoDB Atlas](https://www.mongodb.com/docs/atlas/driver-connection/)
 - **Cloudflare R2** với bucket riêng tư dành cho Quesy. Trong Cloudflare Dashboard,
   mở **R2 Object Storage → API Tokens → Manage**. Tạo R2 API token có quyền
   **Object Read & Write**, giới hạn trong bucket Quesy. Lưu **Access Key ID** và
@@ -40,7 +41,7 @@ sang R2, sao chép các object giữ nguyên key và giữ cùng `QUESY_S3_PREFI
 
 ## 2. Khởi tạo cơ sở dữ liệu
 
-Đặt `DATABASE_URL` trong môi trường local hoặc trong `.env` của repo. Nếu cần
+Đặt `MONGODB_URI` và `MONGODB_DATABASE` trong môi trường local hoặc trong `.env` của repo. Nếu cần
 tạo admin, đặt `QUESY_ADMIN_EMAIL` và `QUESY_ADMIN_PASSWORD` (ít nhất 12 ký tự)
 cho lần khởi tạo. Chạy từ thư mục gốc của repo.
 
@@ -49,8 +50,18 @@ python -m pip install -r requirements.txt
 python -m scripts.prepare_vercel
 ```
 
-Với dữ liệu đang dùng trên Docker, dừng ghi tệp trong lúc chuyển, sao lưu MySQL và
-thư mục storage, rồi chạy lệnh sau trên máy có bản sao thư mục storage. Đặt thêm
+Với dữ liệu đã nhập từ MySQL, đối chiếu nguồn và Atlas trước khi chuyển lưu lượng.
+Lệnh kiểm tra dùng chuỗi kết nối MySQL cũ trong `DATABASE_URL` và manifest của lần nhập
+trong `_mysql_schema`. Nếu nguồn chỉ phát sinh thêm bản ghi hoặc cập nhật và Atlas vẫn
+khớp manifest, chạy lại với `--apply` trước khi bật ghi trên Atlas.
+
+```bash
+python -m pip install 'PyMySQL[rsa]>=1.1,<2'
+python -m scripts.check_mysql_cutover
+```
+
+Nếu chuyển cả tệp từ Docker, dừng ghi tệp trong lúc chuyển, sao lưu thư mục storage,
+rồi chạy lệnh sau trên máy có bản sao thư mục storage. Đặt thêm
 các biến lưu trữ giống môi trường Vercel. Lệnh tải tệp lên bucket và cập nhật đường dẫn cho
 các tác vụ cũ có tệp tương ứng.
 
@@ -58,7 +69,7 @@ các tác vụ cũ có tệp tương ứng.
 python -m scripts.prepare_vercel --import-storage ./storage
 ```
 
-Chạy lại bước khởi tạo trước khi đưa phiên bản có thay đổi schema lên Production.
+Chạy lại bước khởi tạo trước khi phát hành phiên bản thay đổi chỉ mục.
 
 ## 3. Cấu hình và deploy
 
@@ -70,7 +81,8 @@ Trong Project Settings, đặt các biến sau cho môi trường tương ứng.
 | `QUESY_SERVERLESS` | `1` |
 | `ENVIRONMENT`, `DEBUG` | `production`, `false` |
 | `SECRET_KEY` | Chuỗi bí mật ngẫu nhiên từ 32 ký tự, dùng chung giữa các instance |
-| `DATABASE_URL` | DSN MySQL/MariaDB, cùng database đã khởi tạo |
+| `MONGODB_URI` | Chuỗi kết nối Atlas. Lưu dưới dạng biến bí mật |
+| `MONGODB_DATABASE` | Tên database đã khởi tạo. Mặc định là `quesy` trên Production và `quesy_preview` trên Preview |
 | `LATEX_API_URL` | URL đầy đủ của server Tectonic, ví dụ `https://tectonic.example.com/compile` |
 | `QUESY_S3_ENDPOINT_URL` | URL S3 API của tài khoản Cloudflare, ví dụ `https://<ACCOUNT_ID>.r2.cloudflarestorage.com` |
 | `QUESY_S3_BUCKET` | Tên bucket R2 |
@@ -94,7 +106,7 @@ vercel deploy
 vercel deploy --prod
 ```
 
-Sau khi deploy, mở `/health`, đăng nhập, thử xem trước LaTeX qua Tectonic và số hóa
+Sau khi deploy, xác nhận `/health` trả về `database: mongodb`, đăng nhập, thử xem trước LaTeX qua Tectonic và số hóa
 một tài liệu. Kiểm tra tác vụ ở QStash và mở lại trang kết quả để xác nhận tệp vẫn
 đọc được. Một lượt xuất hoặc số hóa phải hoàn tất trong giới hạn thực thi của
 Function. [Giới hạn Vercel Functions](https://vercel.com/docs/functions/limitations)

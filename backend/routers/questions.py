@@ -3,7 +3,7 @@ from typing import List, Optional, Any, Dict
 from pydantic import AliasChoices, BaseModel, Field, ConfigDict
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from backend.mongo import MongoSession as Session
 from backend.database import get_db
 from backend.models import Question, QuestionOption, SubStatement
 from backend.schemas import CognitiveLevel, ItemFormat
@@ -201,7 +201,9 @@ def list_questions(
     if status_filter:
         query = query.filter(Question.status == status_filter)
 
-    return query.order_by(Question.created_at.desc()).offset(offset).limit(limit).all()
+    questions = query.order_by(Question.created_at.desc(), Question.id).offset(offset).limit(limit).all()
+    db.prefetch(questions, "options", "sub_statements", "sub_questions.options", "sub_questions.sub_statements")
+    return questions
 
 
 @router.post("", response_model=QuestionOut, status_code=status.HTTP_201_CREATED)

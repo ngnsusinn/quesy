@@ -4,7 +4,7 @@
 
 [![CI Test Suite](https://github.com/ngnsusinn/quesy/actions/workflows/ci.yml/badge.svg)](https://github.com/ngnsusinn/quesy/actions)
 ![Python](https://img.shields.io/badge/Python-3.10%20--%203.14-blue?logo=python&logoColor=white)
-![FastAPI](https://img.shields.io/badge/Backend-FastAPI%20%2B%20SQLAlchemy-009688?logo=fastapi&logoColor=white)
+![FastAPI](https://img.shields.io/badge/Backend-FastAPI%20%2B%20PyMongo-009688?logo=fastapi&logoColor=white)
 ![Frontend](https://img.shields.io/badge/Frontend-Vanilla%20SPA%20%2B%20Apple%20HIG-000000?logo=apple&logoColor=white)
 ![Formal Invariants](https://img.shields.io/badge/Invariants-8028%20Verified%20(Z3%20SMT)-blueviolet)
 
@@ -30,7 +30,7 @@
 | **Assessment Matrix** | 3-tier taxonomy tree (Topic $\rightarrow$ Lesson $\rightarrow$ Archetype) $\times$ 3 exam parts $\times$ 4 Bloom cognitive tiers. Each teacher has private saved matrices and exams, with real-time counts from the shared question bank. |
 | **Safe Shuffling Engine** | 4 mathematically verified rules: progressive scoring, Option Anchoring (locks dependent choices to D), passage contiguity, and automated cross-variant key matrix generation. |
 | **Vector PDF & ZIP Publishing** | Produces bundled `.ZIP` publications containing variant PDFs, step-by-step solution keys, master answer sheets (PDF & CSV UTF-8 BOM), and standard 2025 OMR bubble sheets. |
-| **Question Item Bank** | Shared bank with 6-tier taxonomy filters, MySQL storage, pagination, on-demand KaTeX rendering, and save from Composer. |
+| **Question Item Bank** | Shared bank with 6-tier taxonomy filters, MongoDB storage, pagination, on-demand KaTeX rendering, and save from Composer. |
 | **Teacher Grading** | Private class rosters, CSV/XLSX import, per-variant grading, answer-sheet scanning, score distribution and item analysis, and CSV/XLSX grade reports. |
 | **Auth & Security** | Local email and password accounts, PBKDF2-HMAC-SHA256 (600,000 iterations), JWT HS256 lifecycle, and role-based access control (`ADMIN`, `TEACHER`, `STUDENT`). |
 
@@ -47,7 +47,7 @@
   ├── /digitize  ──► OpenCV Preprocessing + Multimodal LLM  ──► KaTeX / TikZ
   ├── /matrix    ──► Matrix Constraint Solver (Real-time stock validation)
   ├── /exams     ──► Safe Shuffler (Option Anchor + Passage Contiguity)
-  └── /questions ──► SQLAlchemy ORM ──► MySQL / MariaDB
+  └── /questions ──► PyMongo ──► MongoDB Atlas
 ```
 
 ---
@@ -55,7 +55,7 @@
 ## Deploy trên Vercel
 
 Quesy chạy trên Vercel Container Runtime và gọi server Tectonic qua `LATEX_API_URL`.
-Xem [hướng dẫn triển khai](docs/DEPLOY_VERCEL.md) để cấu hình MySQL, Cloudflare R2 và hàng đợi số hóa.
+Xem [hướng dẫn triển khai](docs/DEPLOY_VERCEL.md) để cấu hình MongoDB Atlas, Cloudflare R2 và hàng đợi số hóa.
 
 ## Quick Start
 
@@ -63,7 +63,7 @@ Xem [hướng dẫn triển khai](docs/DEPLOY_VERCEL.md) để cấu hình MySQL
 - **Python:** 3.10 – 3.14
 - **Node.js:** 18+ or 20+ (for MathJax vector rendering worker)
 - **Google Chrome / Chromium** (headless vector fallback)
-- **MySQL / MariaDB** with an application database and an account that can create tables and read or write data.
+- **MongoDB Atlas** with a database user that can read and write Quesy collections and create indexes.
 
 ### 2. Setup
 ```bash
@@ -83,17 +83,10 @@ npm install
 cp .env.example .env
 ```
 
-Set `DATABASE_URL` in `.env` before starting Quesy. See [.env.example](.env.example) for
-connection and TLS settings. New tables use `utf8mb4` for Vietnamese text and mathematical content.
-
-To move an existing SQLite database, point `DATABASE_URL` at an empty MySQL schema, stop Quesy, then run:
-
-```bash
-python -m scripts.migrate_sqlite_to_mysql storage/quesy.db --apply --backup storage/quesy-before-mysql.db
-```
-
-The migration keeps the original file, saves a verified backup, and copies data in one transaction.
-Old matrices and saved exams without a recorded owner are retained for recovery and hidden from account lists.
+Set `MONGODB_URI` in the gitignored `.env` file before starting Quesy.
+`MONGODB_DATABASE` defaults to `quesy`. Use a MongoDB replica set so operations affecting
+multiple collections can commit together. See [the deployment guide](docs/DEPLOY_VERCEL.md)
+for the Atlas setup and cutover check.
 
 ### 3. Run Application
 ```bash
@@ -119,9 +112,16 @@ For local testing, `ENABLE_DEMO_ACCOUNTS=true` enables the sample accounts.
 
 ## Testing & Formal Verification
 
+Tests create disposable databases with the `quesy_test_` prefix. Set `QUESY_TEST_MONGODB_URI`
+to run them on a different test replica set.
+
 ```bash
-# 1. Run the automated test suite. Set QUESY_TEST_DATABASE_URL to use a dedicated MySQL test database.
-pytest -v
+# 1. Start an isolated local MongoDB replica set and run the suite.
+docker run --rm --name quesy-mongo -d -p 127.0.0.1:27117:27017 mongo:8.0 --replSet quesytest --bind_ip_all
+docker exec quesy-mongo mongosh --quiet --eval 'rs.initiate()'
+# Wait until this prints true before starting pytest.
+docker exec quesy-mongo mongosh --quiet --eval 'db.hello().isWritablePrimary'
+python -m pytest -v
 
 # 2. Run formal mathematical verification of exam invariants (Z3 SMT solver)
 python scripts/formal_verification_exam_invariants.py

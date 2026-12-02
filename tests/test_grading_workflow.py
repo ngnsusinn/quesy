@@ -1,4 +1,5 @@
 from io import BytesIO
+from uuid import uuid4
 
 import cv2
 import numpy as np
@@ -6,19 +7,18 @@ import pymupdf
 import pytest
 from fastapi.testclient import TestClient
 from openpyxl import Workbook, load_workbook
-from sqlalchemy import create_engine
-from sqlalchemy.orm import Session
+from backend.mongo import MongoSession as Session
 
-from backend.database import Base, get_db
+from backend.database import get_db, init_db
 from backend.main import app
 from backend.models import ExamVariant, ExamVariantItem, Grade, MasterExam, MasterExamItem, Question, Subject, User
 from backend.services.omr_engine import answer_bubbles, student_code_bubbles, variant_bubbles
 
 
 @pytest.fixture
-def studio(tmp_path):
-    engine = create_engine(f"sqlite:///{(tmp_path / 'grading.db').as_posix()}")
-    Base.metadata.create_all(engine)
+def studio(isolated_database):
+    engine = isolated_database.client[f"quesy_test_grading_{uuid4().hex}"]
+    init_db(engine)
     with Session(engine) as db:
         grade = Grade(code="12", name="Lớp 12", level=12)
         subject = Subject(code="MATH", name="Toán")
@@ -57,7 +57,7 @@ def studio(tmp_path):
         yield TestClient(app), engine, exam_id
     finally:
         app.dependency_overrides.pop(get_db)
-        engine.dispose()
+        engine.client.drop_database(engine.name)
 
 
 def register(client, name, role="TEACHER"):

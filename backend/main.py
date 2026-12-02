@@ -6,14 +6,14 @@ from fastapi import BackgroundTasks, FastAPI, UploadFile, File, Form, Depends, H
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
-from sqlalchemy import select, text
-from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.orm import Session
+from pymongo.errors import PyMongoError
+from sqlalchemy.exc import IntegrityError
+from backend.mongo import MongoSession as Session
 
 from backend.config import SERVERLESS, STORAGE_DIR
 
 from backend.database import init_db, SessionLocal, get_db
-from backend.models import AIDigitizeJob, User
+from backend.models import User
 from backend.seed_data import seed_database
 from backend.routers import taxonomy, questions, digitize, matrix, exams, composer, auth, grading, admin
 from backend.services.auth_service import get_current_active_user
@@ -28,24 +28,28 @@ logging.basicConfig(
 )
 logger = logging.getLogger("quesy")
 
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 
 # Workspace paths
 BASE_DIR = Path(__file__).resolve().parent.parent
 FRONTEND_STATIC_DIR = BASE_DIR / "frontend" / "static"
 
+def initialize_local_database():
+    init_db()
+    with SessionLocal() as db:
+        seed_database(db)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Application lifespan: initialize database tables and seed initial data."""
+    """Initialize MongoDB collections and seed initial data for local deployments."""
     if SERVERLESS:
         from backend.services.hosted_jobs import validate_hosted_settings
 
         validate_hosted_settings()
     else:
-        logger.info("Initializing Quesy database tables...")
-        init_db()
-        with SessionLocal() as db:
-            seed_database(db)
+        logger.info("Initializing Quesy MongoDB collections...")
+        await run_in_threadpool(initialize_local_database)
 
     yield
     logger.info("Quesy API shutting down...")
@@ -57,6 +61,18 @@ app = FastAPI(
     version="2.0.0",
     lifespan=lifespan
 )
+
+
+@app.exception_handler(IntegrityError)
+async def database_conflict(request: Request, error: IntegrityError):
+    return JSONResponse(status_code=409, content={"detail": "Dữ liệu vừa thay đổi hoặc có liên kết không hợp lệ."})
+
+
+@app.exception_handler(PyMongoError)
+async def database_unavailable(request: Request, error: PyMongoError):
+    logger.error("MongoDB operation failed (%s)", type(error).__name__)
+    return JSONResponse(status_code=503, content={"detail": "Cơ sở dữ liệu chưa sẵn sàng."})
+
 
 # CORS Middleware
 app.add_middleware(
@@ -148,15 +164,16 @@ async def direct_upload_endpoint(
 def health_check(db: Session = Depends(get_db)):
     """Health check endpoint to verify API and database readiness."""
     try:
-        if SERVERLESS:
-            db.execute(select(AIDigitizeJob.pipeline_mode).limit(1))
-        else:
-            db.execute(text("SELECT 1"))
-    except SQLAlchemyError:
+        db.database.command("ping")
+        if not db.database.list_collection_names(filter={"name": "ai_digitize_jobs"}):
+            raise HTTPException(503, "Cơ sở dữ liệu chưa được khởi tạo.")
+        db.database["ai_digitize_jobs"].find_one({}, {"_id": 1})
+    except PyMongoError:
         raise HTTPException(503, "Cơ sở dữ liệu chưa sẵn sàng.")
     return {
         "status": "healthy",
         "service": "quesy-api",
+        "database": "mongodb",
         "version": "2.0.0",
         "standard": "Circular 32/2018/TT-BGDĐT & Decision 764/QĐ-BGDĐT"
     }

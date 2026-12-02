@@ -7,7 +7,7 @@ from typing import Annotated, List, Optional, Any, Dict
 from pydantic import BaseModel, Field, ConfigDict
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from starlette.background import BackgroundTask
-from sqlalchemy.orm import Session
+from backend.mongo import MongoSession as Session
 from backend.database import get_db
 from backend.config import EXPORTS_DIR
 from backend.models import MasterExam, MasterExamItem, ExamVariant, ExamVariantItem, Question, User
@@ -205,6 +205,7 @@ def generate_master_exam(payload: GenerateExamRequest, teacher: Teacher, db: Ses
 def get_master_exam(master_id: str, teacher: Teacher, db: Session = Depends(get_db)):
     master = _owned_exam(db, master_id, teacher.id)
 
+    db.prefetch([master], "items.question.options", "items.question.sub_statements")
     items_out = [_enrich_master_item(it) for it in master.items]
 
     return MasterExamOut(
@@ -231,6 +232,7 @@ def get_replacement_candidates(
     """Finds equivalent questions in Question Bank for in-place item swap."""
     master_item = _get_master_item(db, master_id, item_id, teacher.id)
     candidates = _replacement_questions(db, master_item).limit(15).all()
+    db.prefetch(candidates, "learning_outcome", "options", "sub_statements")
 
     return [
         {
@@ -249,9 +251,8 @@ def get_replacement_candidates(
 
 
 def _get_master_item(db: Session, master_id: str, item_id: str, owner_id: str) -> MasterExamItem:
-    item = db.query(MasterExamItem).join(MasterExam).filter(
-        MasterExamItem.id == item_id, MasterExamItem.master_exam_id == master_id, MasterExam.owner_id == owner_id
-    ).first()
+    _owned_exam(db, master_id, owner_id)
+    item = db.query(MasterExamItem).filter_by(id=item_id, master_exam_id=master_id).first()
     if not item:
         raise HTTPException(status_code=404, detail="Không tìm thấy câu hỏi trong đề gốc này.")
     return item
@@ -259,7 +260,7 @@ def _get_master_item(db: Session, master_id: str, item_id: str, owner_id: str) -
 
 def _replacement_questions(db: Session, item: MasterExamItem):
     q = item.question
-    used_ids = db.query(MasterExamItem.question_id).filter_by(master_exam_id=item.master_exam_id)
+    used_ids = [value for value, in db.query(MasterExamItem.question_id).filter_by(master_exam_id=item.master_exam_id)]
     query = db.query(Question).filter(
         Question.status == "APPROVED",
         Question.learning_outcome_id == q.learning_outcome_id,
@@ -289,6 +290,8 @@ def swap_master_question(
     db: Session = Depends(get_db)
 ):
     """Swaps question in MasterExamItem and clears existing variants."""
+    master_item = _get_master_item(db, master_id, item_id, teacher.id)
+    db.lock(f"exam:{master_id}")
     master_item = _get_master_item(db, master_id, item_id, teacher.id)
     new_q = _replacement_questions(db, master_item).filter(Question.id == payload.new_question_id).first()
     if not new_q:
@@ -412,6 +415,7 @@ def get_key_matrix(master_id: str, teacher: Teacher, db: Session = Depends(get_d
 def list_exam_variants(master_id: str, teacher: Teacher, db: Session = Depends(get_db)):
     master = _owned_exam(db, master_id, teacher.id)
     key_matrix = get_answer_key_matrix(master.id, db)
+    db.prefetch([master], "variants.items.question.options", "variants.items.question.sub_statements")
     return {
         "variants": {
             variant.variant_code: [_enrich_master_item(item) for item in variant.items]

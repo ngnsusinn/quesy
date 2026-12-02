@@ -14,8 +14,7 @@ import uuid
 import json
 import zipfile
 from pathlib import Path
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
+from pymongo import MongoClient
 
 import docx
 from docx.oxml.ns import qn
@@ -25,7 +24,8 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from backend.database import Base
+from backend.database import init_db
+from backend.mongo import MongoSession
 from backend.models import (
     Grade, Subject, ContentStrand, Topic, Lesson,
     LearningOutcome, ProblemArchetype, Question, QuestionOption, SubStatement,
@@ -50,6 +50,18 @@ from backend.services.docx_exporter import (
 
 
 def run_verification():
+    uri = os.getenv("QUESY_TEST_MONGODB_URI", "mongodb://127.0.0.1:27117/?directConnection=true")
+    with MongoClient(uri, serverSelectionTimeoutMS=5000) as client:
+        database = client[f"quesy_test_verify_{uuid.uuid4().hex}"]
+        try:
+            init_db(database)
+            with MongoSession(database) as db:
+                verify_pipeline(db)
+        finally:
+            client.drop_database(database.name)
+
+
+def verify_pipeline(db):
     print("=" * 80)
     print("QUESY EXAMINATION SYSTEM - FULL PIPELINE VERIFICATION")
     print("Compliant with Circular 32/2018/TT-BGDĐT & Decision 764/QĐ-BGDĐT")
@@ -99,11 +111,6 @@ def run_verification():
     # PART 3: Database & Matrix Constraint Solver Verification
     # -------------------------------------------------------------------------
     print("\n--- 3. VERIFYING MATRIX BLUEPRINT SOLVER & EXCLUSION RULES ---")
-    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False})
-    Base.metadata.create_all(bind=engine)
-    Session = sessionmaker(autocommit=False, autoflush=False, bind=engine)
-    db = Session()
-
     # Taxonomy
     g = Grade(id="grade-12", code="LOP12", name="Lớp 12")
     s = Subject(id="subj-math", code="TOAN", name="Toán học")

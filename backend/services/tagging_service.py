@@ -7,7 +7,7 @@ from collections import Counter
 from typing import Optional, Tuple, Dict, Any, List, Union
 
 try:
-    from sqlalchemy.orm import Session
+    from backend.mongo import MongoSession as Session
     from backend.models import Question, LearningOutcome, ProblemArchetype, Strand, Topic, Lesson, Grade, Subject
     HAS_SQLALCHEMY = True
 except ImportError:

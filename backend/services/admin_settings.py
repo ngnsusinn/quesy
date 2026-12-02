@@ -3,7 +3,6 @@ from copy import copy
 import json
 import os
 
-from sqlalchemy import select
 
 from backend.models import ServiceSelection
 
@@ -26,7 +25,7 @@ def configured_profiles(service):
 
 
 def load_service_profiles(db):
-    return {entry.service: entry.active_profile for entry in db.scalars(select(ServiceSelection))}
+    return {entry.service: entry.active_profile for entry in db.query(ServiceSelection)}
 
 
 def set_service_profiles(profiles):

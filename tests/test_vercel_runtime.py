@@ -288,7 +288,7 @@ def test_r2_requires_the_s3_api_endpoint(monkeypatch):
 
 def test_admin_backup_uses_durable_files(vercel):
     _, store, _ = vercel
-    from backend.database import engine
+    from backend.database import get_database
 
     store.data.update({
         "assets/diagram.webp": b"image",
@@ -296,7 +296,7 @@ def test_admin_backup_uses_durable_files(vercel):
         "job-pages/id/run/page_01.jpg": b"page",
         "incoming/user/digitize/uncommitted": b"temporary",
     })
-    result = admin_backup.create_backup(engine)
+    result = admin_backup.create_backup(get_database())
     assert result["files"] == 3
     listed = admin_backup.list_backups()
     assert [item["id"] for item in listed] == [result["id"]]

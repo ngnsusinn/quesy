@@ -2,9 +2,9 @@ import json
 import logging
 import os
 from datetime import datetime
-from sqlalchemy.orm import Session
+from backend.mongo import MongoSession as Session
 from backend.config import settings
-from backend.database import SessionLocal, Base, engine
+from backend.database import SessionLocal, init_db
 from backend.models import (
     Grade,
     Subject,
@@ -59,9 +59,10 @@ def seed_database(db: Session, force_reset: bool = False):
     if force_reset:
         if settings.ENVIRONMENT != "test":
             raise RuntimeError("Không hỗ trợ đặt lại toàn bộ dữ liệu ngoài môi trường kiểm thử.")
-        logger.info("Dropping and recreating all tables to ensure clean schema...")
-        Base.metadata.drop_all(bind=engine)
-        Base.metadata.create_all(bind=engine)
+        logger.info("Recreating the test database...")
+        db.rollback()
+        db.database.client.drop_database(db.database.name)
+        init_db(db.database)
     else:
         if db.query(Subject.id).first() or db.query(Grade.id).first():
             seed_accounts(db)

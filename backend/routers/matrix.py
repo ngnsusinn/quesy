@@ -2,8 +2,8 @@ from typing import Annotated, List, Optional, Any, Dict
 from pydantic import BaseModel, Field, ConfigDict
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import Response
-from sqlalchemy.orm import Session
-from sqlalchemy import func
+from backend.mongo import MongoSession as Session
+from backend.mongo import combined_filter
 from backend.database import get_db
 from backend.models import ExamMatrix, MatrixItem, Question, Subject, Grade, User
 from backend.services.auth_service import require_role
@@ -108,31 +108,25 @@ def get_bank_inventory(
     db: Session = Depends(get_db)
 ):
     """Returns approved question counts grouped by problem_archetype_id x item_format x cognitive_level."""
-    query = db.query(
-        Question.problem_archetype_id,
-        Question.question_type,
-        Question.cognitive_level,
-        func.count(Question.id)
-    ).filter(
-        Question.problem_archetype_id.isnot(None),
-        Question.status == "APPROVED",
-        Question.is_defective.is_(False),
-    )
-
-    if subject_id:
-        query = query.filter(Question.subject.has((Subject.id == subject_id) | (Subject.code == subject_id)))
-    if grade_id:
-        query = query.filter(Question.grade.has((Grade.id == grade_id) | (Grade.code == grade_id)))
-
-    results = query.group_by(
-        Question.problem_archetype_id,
-        Question.question_type,
-        Question.cognitive_level
-    ).all()
+    filters = [Question.problem_archetype_id.isnot(None),
+               Question.status == "APPROVED", Question.is_defective.is_(False)]
+    for value, model, field in (
+        (subject_id, Subject, Question.subject_id), (grade_id, Grade, Question.grade_id),
+    ):
+        if value:
+            ids = [item for item, in db.query(model.id).filter((model.id == value) | (model.code == value))]
+            filters.append(field.in_(ids))
+    results = db.aggregate(Question, [
+        {"$match": combined_filter(filters)},
+        {"$group": {"_id": {"archetype": "$problem_archetype_id", "format": "$question_type",
+                            "level": "$cognitive_level"}, "count": {"$sum": 1}}},
+    ])
 
     inventory = {}
     total_approved = 0
-    for arch_id, q_type, cog_level, cnt in results:
+    for row in results:
+        arch_id, q_type, cog_level = (row["_id"][key] for key in ("archetype", "format", "level"))
+        cnt = row["count"]
         if not arch_id:
             continue
         if arch_id not in inventory:

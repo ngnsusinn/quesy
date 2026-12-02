@@ -27,7 +27,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field, model_validator
-from sqlalchemy.orm import Session
+from backend.mongo import MongoSession as Session
 
 from backend.config import SERVERLESS
 from backend.database import get_db

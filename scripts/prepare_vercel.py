@@ -1,4 +1,4 @@
-"""Initialize Quesy's hosted MySQL schema and optionally import local files."""
+"""Initialize Quesy's MongoDB collections and indexes and optionally import local files."""
 import argparse
 from pathlib import Path
 
@@ -25,7 +25,7 @@ def import_storage(directory: Path):
                 imported.add(key)
 
     with SessionLocal.begin() as db:
-        for job in db.query(AIDigitizeJob).yield_per(100):
+        for job in db.query(AIDigitizeJob):
             if hosted_upload_key(job.file_path):
                 continue
             path = job.file_path.replace(chr(92), "/")

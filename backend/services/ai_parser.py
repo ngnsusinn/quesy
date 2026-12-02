@@ -21,7 +21,7 @@ from backend.services.admin_settings import selected_ai_service
 from backend.services.local_ocr import recognize_image, recognize_png
 
 try:
-    from sqlalchemy.orm import Session
+    from backend.mongo import MongoSession as Session
     from backend.database import SessionLocal
     from backend.models import AIDigitizeJob
     HAS_DB = True
@@ -719,7 +719,6 @@ def process_digitize_job(
             job.status = "PROCESSING"
             db.commit()
         else:
-            db.expunge(job)
             db.rollback()
 
         from backend.routers.digitize import set_job_progress
@@ -878,7 +877,6 @@ def process_digitize_job_2pass(job_id: str, *, hosted: "HostedJobFiles | None" =
             job.status = "PROCESSING"
             db.commit()
         else:
-            db.expunge(job)
             db.rollback()
         report = hosted.progress if hosted else partial(set_job_progress, job_id)
         report(15, "Đang chuẩn hóa tài liệu sang ảnh độ nét cao (200 DPI)...")

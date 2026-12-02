@@ -13,10 +13,9 @@ from pydantic import BaseModel, Field, ConfigDict
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, BackgroundTasks, status, Query
 from fastapi.responses import FileResponse, HTMLResponse
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from backend.mongo import MongoSession as Session
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
-from sqlalchemy import update
 from backend.config import ASSETS_DIR as STORAGE_ASSETS_DIR
 from backend.config import UPLOADS_DIR as STORAGE_UPLOADS_DIR
 from backend.config import SERVERLESS, settings
@@ -668,9 +667,9 @@ def commit_reviewed_questions(
 
     committed_ids = []
     q_status = payload.status if payload and payload.status else "APPROVED"
-    claimed = db.execute(
-        update(AIDigitizeJob).where(AIDigitizeJob.id == job_id, AIDigitizeJob.status == "EXTRACTED")
-        .values(status="COMPLETED")
+    claimed = db.update(
+        AIDigitizeJob, AIDigitizeJob.id == job_id, AIDigitizeJob.status == "EXTRACTED",
+        values={"status": "COMPLETED"},
     )
     if claimed.rowcount != 1:
         raise HTTPException(409, "Lượt số hóa này đã được lưu.")

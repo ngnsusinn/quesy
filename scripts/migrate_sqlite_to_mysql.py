@@ -1,13 +1,14 @@
 """Copy a legacy Quesy SQLite snapshot into an empty MySQL database."""
 
 import argparse
+import os
 import sqlite3
 from contextlib import closing
 from pathlib import Path
 
 from sqlalchemy import MetaData, create_engine, func, inspect, select
 
-from backend.database import Base, engine, init_db
+from backend.database import Base
 from backend import models  # noqa: F401 - register all Quesy tables
 
 
@@ -58,7 +59,7 @@ def copy_snapshot(source_path: Path, target, *, apply: bool) -> dict[str, int]:
                 existing = set(inspect(check).get_table_names())
                 if any(_count(check, table) for table in Base.metadata.sorted_tables if table.name in existing):
                     raise ValueError("The MySQL database already contains Quesy data. No records were copied.")
-            init_db(target)
+            Base.metadata.create_all(target)
             with target.begin() as destination:
                 if any(_count(destination, table) for table in Base.metadata.sorted_tables):
                     raise ValueError("The MySQL database already contains Quesy data. No records were copied.")
@@ -95,7 +96,11 @@ def main() -> None:
         parser.error("--apply requires --backup")
     if args.apply:
         _sqlite_snapshot(args.source, args.backup)
-    counts = copy_snapshot(args.backup if args.apply else args.source, engine, apply=args.apply)
+    target = create_engine(os.environ["DATABASE_URL"])
+    try:
+        counts = copy_snapshot(args.backup if args.apply else args.source, target, apply=args.apply)
+    finally:
+        target.dispose()
     for table, count in counts.items():
         print(f"{table}: {count}")
     print(f"{sum(counts.values())} rows {'copied' if args.apply else 'ready to copy'}")

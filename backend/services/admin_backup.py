@@ -1,16 +1,19 @@
 import hashlib
 import json
 import shutil
+from collections import defaultdict
 from datetime import date, datetime
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from uuid import UUID, uuid4
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from sqlalchemy import DateTime, create_engine, func, select
+from bson import BSON
+from sqlalchemy import DateTime, UniqueConstraint
 
 from backend.config import ASSETS_DIR, SERVERLESS, STORAGE_DIR, UPLOADS_DIR
 from backend.database import Base
+from backend.mongo import encode, model_values, models_by_collection
 from backend.services.object_storage import object_store
 
 BACKUP_DIR = STORAGE_DIR / "admin-backups"
@@ -73,19 +76,15 @@ def _write_backup(bind, target: Path, store=None):
     counts = {}
     try:
         with ZipFile(temporary, "x", compression=ZIP_DEFLATED) as archive:
-            with bind.connect() as connection:
-                if connection.dialect.name == "sqlite":
-                    connection.exec_driver_sql("BEGIN")
-                else:
-                    connection = connection.execution_options(isolation_level="REPEATABLE READ")
-                for table in Base.metadata.sorted_tables:
+            with bind.client.start_session(snapshot=True) as snapshot:
+                for name, model in models_by_collection(Base).items():
                     count = 0
-                    with archive.open(f"data/{table.name}.jsonl", "w", force_zip64=True) as data:
-                        for row in connection.execute(select(table).execution_options(yield_per=500)).mappings():
-                            line = json.dumps(dict(row), ensure_ascii=False, default=_json_value)
+                    with archive.open(f"data/{name}.jsonl", "w", force_zip64=True) as data:
+                        for row in bind[name].find(session=snapshot, batch_size=500):
+                            line = json.dumps(model_values(model, row), ensure_ascii=False, default=_json_value)
                             data.write((line + "\n").encode("utf-8"))
                             count += 1
-                    counts[table.name] = count
+                    counts[name] = count
                 for name, (path, _, version) in files.items():
                     if store:
                         with store.open(path, version) as source, archive.open(name, "w", force_zip64=True) as out:
@@ -181,32 +180,48 @@ def _rehearse_backup(path: Path, backup_id: str):
                 if actual != expected:
                     raise ValueError("Mã kiểm tra tệp không khớp.")
 
-        destination = create_engine(f"sqlite:///{(Path(work) / 'restore.db').as_posix()}")
-        try:
-            Base.metadata.create_all(destination)
-            with destination.begin() as connection:
-                connection.exec_driver_sql("PRAGMA foreign_keys=ON")
-                connection.exec_driver_sql("PRAGMA defer_foreign_keys=ON")
-                for table in Base.metadata.sorted_tables:
-                    dates = [column.name for column in table.columns if isinstance(column.type, DateTime)]
-                    batch = []
-                    with archive.open(f"data/{table.name}.jsonl") as data:
-                        for line in data:
-                            row = json.loads(line)
-                            for column in dates:
-                                if row.get(column) is not None:
-                                    row[column] = datetime.fromisoformat(row[column])
-                            batch.append(row)
-                            if len(batch) >= 500:
-                                connection.execute(table.insert(), batch)
-                                batch.clear()
-                        if batch:
-                            connection.execute(table.insert(), batch)
-                    if connection.scalar(select(func.count()).select_from(table)) != counts[table.name]:
-                        raise ValueError("Số dòng khôi phục không khớp.")
-                if connection.exec_driver_sql("PRAGMA foreign_key_check").first():
-                    raise ValueError("Dữ liệu phục hồi có liên kết không hợp lệ.")
-        finally:
-            destination.dispose()
+        _validate_documents(archive, counts)
+
     return {"id": backup_id, "tables": len(counts), "rows": sum(counts.values()),
             "files": len(checksums) - len(counts), "verified": True}
+
+
+def _validate_documents(archive, counts):
+    table_keys = defaultdict(set)
+    references = defaultdict(set)
+    for table in Base.metadata.sorted_tables:
+        columns = {column.key for column in table.columns}
+        dates = [column.key for column in table.columns if isinstance(column.type, DateTime)]
+        keys = [tuple(column.key for column in table.primary_key.columns)]
+        keys.extend(tuple(column.key for column in index.columns) for index in table.indexes if index.unique)
+        keys.extend(tuple(column.key for column in constraint.columns)
+                    for constraint in table.constraints if isinstance(constraint, UniqueConstraint))
+        unique = {key: set() for key in keys}
+        count = 0
+        with archive.open(f"data/{table.name}.jsonl") as data:
+            for line in data:
+                row = json.loads(line)
+                if (not isinstance(row, dict) or not row.keys() <= columns
+                        or any(row.get(col.key) is None for col in table.columns if not col.nullable)):
+                    raise ValueError("Dữ liệu phục hồi thiếu trường bắt buộc hoặc có trường không hợp lệ.")
+                for key in dates:
+                    if row.get(key) is not None:
+                        row[key] = datetime.fromisoformat(row[key])
+                for key, seen in unique.items():
+                    values = tuple(row.get(field) for field in key)
+                    if None not in values:
+                        if values in seen:
+                            raise ValueError("Dữ liệu phục hồi có khóa trùng lặp.")
+                        seen.add(values)
+                if len(keys[0]) == 1:
+                    table_keys[table.name].add(row[keys[0][0]])
+                for foreign_key in table.foreign_keys:
+                    if (value := row.get(foreign_key.parent.key)) is not None:
+                        references[foreign_key.column.table.name].add(value)
+                if len(BSON.encode(encode(row))) >= 16 * 1024 * 1024:
+                    raise ValueError("Tài liệu phục hồi vượt quá giới hạn BSON.")
+                count += 1
+        if count != counts[table.name]:
+            raise ValueError("Số dòng khôi phục không khớp.")
+    if any(not values <= table_keys[name] for name, values in references.items()):
+        raise ValueError("Dữ liệu phục hồi có liên kết không hợp lệ.")

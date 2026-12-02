@@ -1,5 +1,4 @@
 import uuid
-from datetime import datetime
 from sqlalchemy import (
     Column,
     String,
@@ -13,12 +12,12 @@ from sqlalchemy import (
     UniqueConstraint,
 )
 from sqlalchemy.orm import relationship, synonym
-from sqlalchemy.dialects.mysql import DATETIME, DOUBLE
-from backend.database import Base, MYSQL_TABLE_OPTIONS
+from backend.database import Base
+from backend.mongo import utc_now
 
 
-DatabaseDateTime = DateTime().with_variant(DATETIME(fsp=6), "mysql", "mariadb")
-DatabaseFloat = Float().with_variant(DOUBLE(asdecimal=False), "mysql", "mariadb")
+DatabaseDateTime = DateTime()
+DatabaseFloat = Float()
 
 
 def generate_uuid():
@@ -40,7 +39,7 @@ class Subject(Base):
     name = Column(String(100), nullable=False)
     description = Column(Text, nullable=True)
     order_index = Column(Integer, default=0)
-    created_at = Column(DatabaseDateTime, default=datetime.utcnow)
+    created_at = Column(DatabaseDateTime, default=utc_now)
 
     # Relationships
     strands = relationship("Strand", back_populates="subject", cascade="all, delete-orphan")
@@ -56,7 +55,7 @@ class Grade(Base):
     name = Column(String(100), nullable=False)
     level = Column(Integer, nullable=True)
     order_index = Column(Integer, default=0)
-    created_at = Column(DatabaseDateTime, default=datetime.utcnow)
+    created_at = Column(DatabaseDateTime, default=utc_now)
 
     # Relationships
     strands = relationship("Strand", back_populates="grade", cascade="all, delete-orphan")
@@ -76,7 +75,7 @@ class Strand(Base):
     name = Column(String(255), nullable=False)
     description = Column(Text, nullable=True)
     order_index = Column(Integer, default=0)
-    created_at = Column(DatabaseDateTime, default=datetime.utcnow)
+    created_at = Column(DatabaseDateTime, default=utc_now)
 
     # Relationships
     subject = relationship("Subject", back_populates="strands")
@@ -98,7 +97,7 @@ class Topic(Base):
     name = Column(String(255), nullable=False)
     description = Column(Text, nullable=True)
     order_index = Column(Integer, default=0)
-    created_at = Column(DatabaseDateTime, default=datetime.utcnow)
+    created_at = Column(DatabaseDateTime, default=utc_now)
 
     # Relationships
     strand = relationship("Strand", back_populates="topics")
@@ -115,7 +114,7 @@ class Lesson(Base):
     name = Column(String(255), nullable=False)
     description = Column(Text, nullable=True)
     order_index = Column(Integer, default=0)
-    created_at = Column(DatabaseDateTime, default=datetime.utcnow)
+    created_at = Column(DatabaseDateTime, default=utc_now)
 
     # Relationships
     topic = relationship("Topic", back_populates="lessons")
@@ -134,7 +133,7 @@ class LearningOutcome(Base):
     competence = Column(String(255), nullable=True)  # Năng lực đặc thù theo TT 32
     cognitive_level = Column(String(50), default="RECOGNITION")  # RECOGNITION, COMPREHENSION, APPLICATION
     order_index = Column(Integer, default=0)
-    created_at = Column(DatabaseDateTime, default=datetime.utcnow)
+    created_at = Column(DatabaseDateTime, default=utc_now)
 
     # Relationships
     lesson = relationship("Lesson", back_populates="learning_outcomes")
@@ -153,7 +152,7 @@ class ProblemArchetype(Base):
     name = Column(String(255), nullable=False)
     description = Column(Text, nullable=True)
     order_index = Column(Integer, default=0)
-    created_at = Column(DatabaseDateTime, default=datetime.utcnow)
+    created_at = Column(DatabaseDateTime, default=utc_now)
 
     # Relationships
     learning_outcome = relationship("LearningOutcome", back_populates="problem_archetypes")
@@ -224,8 +223,8 @@ class Question(Base):
     # Source & metadata
     source_reference = Column(String(255), nullable=True)
     order_index = Column(Integer, default=0)
-    created_at = Column(DatabaseDateTime, default=datetime.utcnow)
-    updated_at = Column(DatabaseDateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(DatabaseDateTime, default=utc_now)
+    updated_at = Column(DatabaseDateTime, default=utc_now, onupdate=utc_now)
 
     # Relationships
     subject = relationship("Subject", back_populates="questions")
@@ -315,8 +314,8 @@ class AIDigitizeJob(Base):
     execution_until = Column(DatabaseDateTime)
     preview_manifest = Column(JSON)
     error_message = Column(Text, nullable=True)
-    created_at = Column(DatabaseDateTime, default=datetime.utcnow)
-    updated_at = Column(DatabaseDateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(DatabaseDateTime, default=utc_now)
+    updated_at = Column(DatabaseDateTime, default=utc_now, onupdate=utc_now)
 
 
 # ==============================================================================
@@ -336,8 +335,8 @@ class ExamMatrix(Base):
     description = Column(Text, nullable=True)
     duration_minutes = Column(Integer, default=90)
     total_points = Column(DatabaseFloat, default=10.0)
-    created_at = Column(DatabaseDateTime, default=datetime.utcnow)
-    updated_at = Column(DatabaseDateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(DatabaseDateTime, default=utc_now)
+    updated_at = Column(DatabaseDateTime, default=utc_now, onupdate=utc_now)
 
     # Relationships
     subject = relationship("Subject")
@@ -390,8 +389,8 @@ class MasterExam(Base):
     total_points = Column(DatabaseFloat, default=10.0)
     duration_minutes = Column(Integer, default=90)
     status = Column(String(50), default="DRAFT", index=True)  # DRAFT, GENERATED, FINALIZED, APPROVED, PUBLISHED, ARCHIVED
-    created_at = Column(DatabaseDateTime, default=datetime.utcnow)
-    updated_at = Column(DatabaseDateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(DatabaseDateTime, default=utc_now)
+    updated_at = Column(DatabaseDateTime, default=utc_now, onupdate=utc_now)
 
     # Relationships
     matrix = relationship("ExamMatrix", back_populates="master_exams")
@@ -434,7 +433,7 @@ class ExamVariant(Base):
     id = Column(String(36), primary_key=True, default=generate_uuid)
     master_exam_id = Column(String(36), ForeignKey("master_exams.id", ondelete="CASCADE"), nullable=False, index=True)
     variant_code = Column(String(20), nullable=False)  # 101, 102, 103, 104
-    created_at = Column(DatabaseDateTime, default=datetime.utcnow)
+    created_at = Column(DatabaseDateTime, default=utc_now)
 
     # Relationships
     master_exam = relationship("MasterExam", back_populates="variants")
@@ -480,7 +479,7 @@ class Classroom(Base):
     name = Column(String(100), nullable=False)
     academic_year = Column(String(20), default="2025-2026")
     grade_id = Column(String(36), ForeignKey("grades.id"), nullable=True, index=True)
-    created_at = Column(DatabaseDateTime, default=datetime.utcnow)
+    created_at = Column(DatabaseDateTime, default=utc_now)
 
     # Relationships
     grade = relationship("Grade")
@@ -497,7 +496,7 @@ class Student(Base):
     full_name = Column(String(150), nullable=False)
     date_of_birth = Column(String(20), nullable=True)
     gender = Column(String(10), nullable=True)  # Nam, Nữ
-    created_at = Column(DatabaseDateTime, default=datetime.utcnow)
+    created_at = Column(DatabaseDateTime, default=utc_now)
 
     # Relationships
     classroom = relationship("Classroom", back_populates="students")
@@ -515,7 +514,7 @@ class ClassroomOwner(Base):
 
 class GradingSession(Base):
     __tablename__ = "grading_sessions"
-    __table_args__ = (UniqueConstraint("classroom_id", "master_exam_id"), MYSQL_TABLE_OPTIONS)
+    __table_args__ = (UniqueConstraint("classroom_id", "master_exam_id"),)
     id = Column(String(36), primary_key=True, default=generate_uuid)
     classroom_id = Column(ForeignKey("classrooms.id", ondelete="CASCADE"), nullable=False)
     master_exam_id = Column(ForeignKey("master_exams.id"), nullable=False)
@@ -551,7 +550,7 @@ class AdminEvent(Base):
     action = Column(String(50), nullable=False, index=True)
     target_id = Column(String(120), nullable=False)
     details = Column(JSON, nullable=False)
-    created_at = Column(DatabaseDateTime, default=datetime.utcnow, nullable=False, index=True)
+    created_at = Column(DatabaseDateTime, default=utc_now, nullable=False, index=True)
 
 
 class ServiceSelection(Base):
@@ -574,7 +573,7 @@ class User(Base):
     oauth_provider = Column(String(50), nullable=True, default="local")  # local, google, github
     oauth_id = Column(String(255), nullable=True)
     is_active = Column(Boolean, default=True)
-    created_at = Column(DatabaseDateTime, default=datetime.utcnow)
-    updated_at = Column(DatabaseDateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(DatabaseDateTime, default=utc_now)
+    updated_at = Column(DatabaseDateTime, default=utc_now, onupdate=utc_now)
 
 

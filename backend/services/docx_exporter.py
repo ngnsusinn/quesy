@@ -14,7 +14,7 @@ from tempfile import TemporaryDirectory
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Tuple, Union
 
-from sqlalchemy.orm import Session
+from backend.mongo import MongoSession as Session
 from backend.models import MasterExam, ExamVariant, Question, ExamVariantItem
 from backend.services.composer_service import compile_latex_to_pdf
 from backend.services.latex_converter import sanitize_latex_for_xetex
