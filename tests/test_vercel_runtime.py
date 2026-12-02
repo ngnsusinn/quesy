@@ -8,6 +8,8 @@ from uuid import uuid4
 
 import jwt
 import pytest
+from botocore.exceptions import ClientError
+from botocore.stub import Stubber
 from fastapi.responses import RedirectResponse
 from fastapi.testclient import TestClient
 from pypdf import PdfWriter
@@ -50,6 +52,11 @@ class MemoryStore:
     def open(self, key, etag):
         assert self.info(key)["ETag"] == etag
         return BytesIO(self.data[key])
+
+    def open_if_present(self, key, *, byte_range=None):
+        data = self.data.get(key)
+        if data is not None:
+            return BytesIO(data[:1] if byte_range == "bytes=0-0" else data)
 
     def download(self, key, target):
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -189,6 +196,27 @@ def test_compiled_pdf_survives_scratch_directory_removal(vercel, monkeypatch):
     assert len(saved) == 1
 
 
+def test_composer_storage_failure_returns_json_and_logs_s3_error_code(vercel, monkeypatch, caplog):
+    client, store, _ = vercel
+
+    def fail_get(key, **kwargs):
+        raise ClientError({
+            "Error": {"Code": "InvalidArgument", "Message": "private upstream diagnostic"},
+            "ResponseMetadata": {"HTTPStatusCode": 400},
+        }, "GetObject")
+
+    def unexpected_compile(*args, **kwargs):
+        pytest.fail("A storage error must not be handled as a cache miss")
+
+    monkeypatch.setattr(store, "open_if_present", fail_get)
+    monkeypatch.setattr(composer, "compile_latex_to_pdf", unexpected_compile)
+    response = client.post("/api/v1/composer/compile", json={"latex_code": "Hello"})
+    assert response.status_code == 503
+    assert response.json()["error"] == composer.PDF_STORAGE_UNAVAILABLE
+    assert "GetObject failed (HTTP 400, code InvalidArgument)" in caplog.text
+    assert "private upstream diagnostic" not in response.text + caplog.text
+
+
 def test_s3_upload_policy_uses_private_key_and_limits_file_size(monkeypatch):
     monkeypatch.delenv("QUESY_S3_ENDPOINT_URL", raising=False)
     monkeypatch.setenv("QUESY_S3_REGION", "us-east-1")
@@ -235,6 +263,16 @@ def test_r2_upload_and_preview_sign_against_the_account_endpoint(monkeypatch):
     assert redirect.hostname == url.hostname
     assert redirect.path == "/quesy-local-test/test/composer/user/preview.pdf"
     assert not any(key.startswith("response-") for key in parse_qs(redirect.query))
+
+    key = "composer/user/preview.pdf"
+    expected = {"Bucket": "quesy-local-test", "Key": "test/" + key}
+    with Stubber(store.client) as stubber:
+        stubber.add_client_error("get_object", "NoSuchKey", http_status_code=404, expected_params=expected)
+        assert store.open_if_present(key) is None
+        stubber.add_response("get_object", {"Body": BytesIO(b"%")}, {**expected, "Range": "bytes=0-0"})
+        with store.open_if_present(key, byte_range="bytes=0-0") as body:
+            assert body.read() == b"%"
+        stubber.assert_no_pending_responses()
 
 
 def test_r2_requires_the_s3_api_endpoint(monkeypatch):

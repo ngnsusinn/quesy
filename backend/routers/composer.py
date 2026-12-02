@@ -11,12 +11,16 @@ import logging
 import re
 import time
 import unicodedata
+from contextlib import closing
 from pathlib import Path
+from shutil import copyfileobj
 from tempfile import TemporaryDirectory
 from threading import Event
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import httpx
+from boto3.exceptions import S3UploadFailedError
+from botocore.exceptions import BotoCoreError, ClientError
 from httpx import NetworkError, RemoteProtocolError, Timeout, TimeoutException
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -44,6 +48,8 @@ from backend.services.admin_settings import selected_ai_service
 from backend.services.latex_converter import normalize_variation_tables
 
 logger = logging.getLogger("quesy.composer")
+PDF_STORAGE_ERRORS = (BotoCoreError, ClientError, S3UploadFailedError)
+PDF_STORAGE_UNAVAILABLE = "Kho lưu trữ PDF tạm thời không khả dụng. Vui lòng thử lại."
 
 router = APIRouter(prefix="/api/v1/composer", tags=["Composer"])
 
@@ -146,6 +152,16 @@ def count_pdf_pages(pdf_path: Path) -> int:
         return 1
 
 
+def log_pdf_storage_error(error):
+    if isinstance(error, ClientError):
+        code = str(error.response.get("Error", {}).get("Code", ""))
+        code = code if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", code) else "unknown"
+        status = error.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+        logger.warning("Composer PDF storage %s failed (HTTP %s, code %s)", error.operation_name, status, code)
+    else:
+        logger.warning("Composer PDF storage failed (%s)", type(error).__name__)
+
+
 def compile_preview(latex: str, title: str, mode: str, doc_id: str, user_id: str, cached_time: int):
     pdf_url = f"/api/v1/composer/pdf/{doc_id}.pdf"
     store = object_store() if SERVERLESS else None
@@ -163,13 +179,20 @@ def compile_preview(latex: str, title: str, mode: str, doc_id: str, user_id: str
                                title=title, total_pages=pages)
 
     if store:
-        with TemporaryDirectory(prefix="quesy-composer-") as directory:
-            path = Path(directory) / f"{doc_id}.pdf"
-            if store.info(object_key):
-                store.download(object_key, path)
+        try:
+            with TemporaryDirectory(prefix="quesy-composer-") as directory:
+                path = Path(directory) / f"{doc_id}.pdf"
+                body = store.open_if_present(object_key)
+                if body is None:
+                    return compile_to(path)
+                with closing(body), path.open("wb") as cached_pdf:
+                    copyfileobj(body, cached_pdf)
                 pages = count_pdf_pages(path)
-            else:
-                return compile_to(path)
+        except PDF_STORAGE_ERRORS as error:
+            log_pdf_storage_error(error)
+            response = CompileResponse(success=False, pdf_url="", compile_time_ms=0,
+                                       error=PDF_STORAGE_UNAVAILABLE, title=title)
+            return JSONResponse(status_code=503, content=response.model_dump())
     else:
         path = STORAGE_COMPOSER_CACHE / f"{doc_id}.pdf"
         if not path.exists() or path.stat().st_size <= 1000:
@@ -215,8 +238,14 @@ def get_compiled_pdf(doc_id: str, user: User = Depends(get_current_active_user))
     if SERVERLESS:
         store = object_store()
         key = f"composer/{user.id}/{doc_id}.pdf"
-        if store.info(key):
-            return store.redirect(key, media_type="application/pdf")
+        try:
+            body = store.open_if_present(key, byte_range="bytes=0-0")
+            if body is not None:
+                body.close()
+                return store.redirect(key, media_type="application/pdf")
+        except PDF_STORAGE_ERRORS as error:
+            log_pdf_storage_error(error)
+            raise HTTPException(503, PDF_STORAGE_UNAVAILABLE) from error
         raise HTTPException(404, "Tài liệu PDF chưa được biên dịch hoặc đã hết hạn.")
 
     pdf_path = STORAGE_COMPOSER_CACHE / f"{doc_id}.pdf"

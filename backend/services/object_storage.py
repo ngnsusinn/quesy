@@ -7,6 +7,7 @@ from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
+from botocore.exceptions import ClientError
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
@@ -25,6 +26,7 @@ UPLOAD_LIMITS = {
     "omr": (IMAGE_TYPES | {".bmp", ".tif", ".tiff"}, 12),
 }
 MIB = 1024 * 1024
+MISSING_OBJECT_CODES = {"404", "NoSuchKey", "NotFound"}
 
 
 def storage_endpoint() -> str | None:
@@ -68,12 +70,10 @@ class BlobStore:
         return f"{self.prefix}/{key}" if self.prefix else key
 
     def info(self, key: str):
-        from botocore.exceptions import ClientError
-
         try:
             return self.client.head_object(Bucket=self.bucket, Key=self.key(key))
         except ClientError as exc:
-            if str(exc.response["Error"]["Code"]) in {"404", "NoSuchKey", "NotFound"}:
+            if str(exc.response["Error"]["Code"]) in MISSING_OBJECT_CODES:
                 return None
             raise
 
@@ -120,9 +120,19 @@ class BlobStore:
             ContentType=mimetypes.guess_type(destination)[0] or "application/octet-stream",
         )
 
-    def open(self, key: str, etag: str | None = None):
+    def open(self, key: str, etag: str | None = None, *, byte_range: str | None = None):
         kwargs = {"IfMatch": etag} if etag else {}
+        if byte_range:
+            kwargs["Range"] = byte_range
         return self.client.get_object(Bucket=self.bucket, Key=self.key(key), **kwargs)["Body"]
+
+    def open_if_present(self, key: str, *, byte_range: str | None = None):
+        try:
+            return self.open(key, byte_range=byte_range)
+        except ClientError as exc:
+            if str(exc.response["Error"]["Code"]) in MISSING_OBJECT_CODES:
+                return None
+            raise
 
     def download(self, key: str, target: Path):
         target.parent.mkdir(parents=True, exist_ok=True)
