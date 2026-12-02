@@ -72,6 +72,7 @@ class DigitizeJobResponse(BaseModel):
     error_message: Optional[str] = None
     preview_url: Optional[str] = None
     preview_images: List[str] = []
+    review_pages: List[int] = []
     total_pages: int = 1
     ai_provider: Optional[str] = None
     ai_model: Optional[str] = None
@@ -491,6 +492,7 @@ def get_job_status(job_id: str, db: Session = Depends(get_db),
         error_message=job.error_message,
         preview_url=f"/api/v1/digitize/jobs/{job.id}/preview",
         preview_images=preview_images,
+        review_pages=provenance.get("_review_pages", []),
         total_pages=total_pages,
         ai_provider=provider,
         ai_model=active_ai.model if provider != "local_fallback" else "offline_rule_engine",

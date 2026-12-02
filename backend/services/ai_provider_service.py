@@ -18,7 +18,7 @@ import httpx
 
 from backend.config import settings
 from backend.services.ai_billing import BillingError
-from backend.services.ai_client import ai_is_configured, generate_reply
+from backend.services.ai_client import AIProviderError, ai_is_configured, generate_reply
 from backend.services.latex_converter import sanitize_latex, repair_math_delimiters
 from backend.services.tagging_service import auto_tag_question
 
@@ -159,6 +159,40 @@ Nhiệm vụ của bạn là quan sát kỹ bức ảnh được cung cấp (ch�
    - BẮT BUỘC dùng tkz-tab và đặt trong môi trường căn giữa: \begin{center}\begin{tikzpicture}...\end{tikzpicture}\end{center}.
 Chỉ trả về duy nhất khối mã LaTeX/TikZ (hoặc bọc trong ```latex ... ```), không kèm lời giải thích rườm rà."""
 
+REVIEW_TRANSCRIPTION = (
+    "Ưu tiên trả bản nháp với mọi nội dung đọc được, kể cả câu chưa đầy đủ. Tiếp tục sang câu kế tiếp. "
+    "Đặt [Cần đối chiếu] trong văn bản tại chỗ mờ và thêm review_note ngắn cho câu chưa chắc chắn. "
+    "Để đáp án chưa xác định là null hoặc bỏ trường đáp án. Không tự bịa nội dung, đáp án hay lời giải. "
+    "Giáo viên sẽ chỉnh sửa trong bước hậu kiểm. Luôn trả JSON hợp lệ."
+)
+
+
+def recover_question_prefix(source):
+    start = re.match(r"\s*\[", source) or re.search(r'"questions"\s*:\s*\[', source)
+    if start is None:
+        return []
+    decoder = json.JSONDecoder()
+    separators = re.compile(r"[\s,]*")
+    cursor = start.end()
+    questions = []
+    while cursor < len(source):
+        cursor = separators.match(source, cursor).end()
+        if source[cursor:cursor + 1] != "{":
+            break
+        try:
+            question, cursor = decoder.raw_decode(source, cursor)
+        except json.JSONDecodeError:
+            if stem := re.search(r'"stem"\s*:\s*', source[cursor:]):
+                try:
+                    value, _ = decoder.raw_decode(source, cursor + stem.end())
+                    if isinstance(value, str) and value.strip():
+                        questions.append({"stem": value})
+                except json.JSONDecodeError:
+                    pass
+            break
+        questions.append(question)
+    return questions
+
 
 def file_to_base64_data_url(file_path: Union[str, Path]) -> Tuple[str, str]:
     """Reads a file and returns its mime type and raw base64 string."""
@@ -185,7 +219,7 @@ def _image_part(path):
     return {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{data}"}}
 
 
-def repair_llm_json(s: str) -> str:
+def repair_llm_json(s: str, *, keep_tail: bool = False) -> str:
     """Repairs unescaped LaTeX backslashes and unescaped newlines inside JSON strings
     so that json.loads always succeeds even when LLM emits raw TeX syntax like \\dfrac, \\left.
     """
@@ -200,6 +234,8 @@ def repair_llm_json(s: str) -> str:
         start = start_bracket
         end = s.rfind(']') + 1
 
+    if keep_tail:
+        end = len(s)
     if end <= start:
         return s
 
@@ -305,21 +341,63 @@ class AIProviderService:
             raise ValueError("Chưa cấu hình API Key, nhà cung cấp hoặc model AI trong .env.")
 
         logger.info("Sending exam %s to %s (%s)", filename or "unknown", self.provider, self.model)
-        prompt = f"Nội dung đề thi cần số hóa:\n{document_text.strip()}\nTrả về dữ liệu JSON theo định dạng đã hướng dẫn."
+        image_paths = image_paths or []
+        prompt = f"Nội dung đề thi cần số hóa:\n{document_text.strip()}\n{REVIEW_TRANSCRIPTION}"
+        with httpx.Client(timeout=self.timeout) as client:
+            if not pdf_path and len(image_paths) > 1:
+                return self._digitize_image_pages(client, prompt, image_paths)
+            return self._extract_draft(client, prompt, image_paths, pdf_path)
+
+    def _extract_draft(self, client, prompt, image_paths, pdf_path=None):
         content = [{"type": "text", "text": prompt}]
         if pdf_path and self.provider in {"gemini", "anthropic"} and Path(pdf_path).is_file():
             _, data = file_to_base64_data_url(pdf_path)
             content.append({"type": "file", "file": {"file_data": f"data:application/pdf;base64,{data}"}})
-        content.extend(_image_part(path) for path in image_paths or [] if Path(path).is_file())
+        content.extend(_image_part(path) for path in image_paths if Path(path).is_file())
         messages = [
             {"role": "system", "content": _digitize_prompt.get() or SYSTEM_PROMPT},
             {"role": "user", "content": content if len(content) > 1 else prompt},
         ]
-        with httpx.Client(timeout=self.timeout) as client:
-            reply, _ = generate_reply(client, self, messages, json_output=True)
-        return self._parse_json_result(reply)
+        reply, finish = generate_reply(client, self, messages, json_output=True)
+        return self._parse_json_result(reply, truncated=finish.lower() in {"length", "max_tokens"})
 
-    def _parse_json_result(self, raw_text: str) -> Tuple[List[Dict[str, Any]], float]:
+    def _digitize_image_pages(self, client, prompt, image_paths):
+        questions = []
+        missing_pages = []
+        first_error = None
+        for index, path in enumerate(image_paths):
+            page = index + 1
+            page_prompt = (
+                f"{prompt}\nTrang {page}/{len(image_paths)} là ảnh đầu tiên. Chỉ trích xuất các câu bắt đầu "
+                "trong ảnh đầu tiên. Ảnh kế tiếp chỉ dùng để bổ sung câu vắt trang."
+            )
+            try:
+                items, _ = self._extract_draft(client, page_prompt, image_paths[index:index + 2])
+            except BillingError:
+                if not questions:
+                    raise
+                missing_pages.extend(range(page, len(image_paths) + 1))
+                break
+            except (AIProviderError, httpx.TransportError, ValueError) as error:
+                first_error = first_error or error
+                if isinstance(error, AIProviderError) and error.status_code == 429:
+                    missing_pages.extend(range(page, len(image_paths) + 1))
+                    break
+                items = []
+            if not items:
+                missing_pages.append(page)
+            for item in items:
+                item["source_page"] = page
+            questions.extend(items)
+        if not questions:
+            if first_error:
+                raise first_error
+            return [], 0.0
+        if missing_pages:
+            questions[0]["_review_pages"] = missing_pages
+        return questions, round(sum(item["confidence_score"] for item in questions) / len(questions), 1)
+
+    def _parse_json_result(self, raw_text: str, *, truncated: bool = False) -> Tuple[List[Dict[str, Any]], float]:
         """Parses and sanitizes LLM JSON reply into Quesy standard question models."""
         cleaned = raw_text.strip()
         if cleaned.startswith("```"):
@@ -330,27 +408,47 @@ class AIProviderService:
 
         try:
             data = json.loads(cleaned)
-        except Exception as first_err:
+        except json.JSONDecodeError as first_err:
             logger.info(f"Direct JSON parse failed ({first_err}), repairing unescaped LaTeX backslashes...")
             repaired = repair_llm_json(cleaned)
-            data = json.loads(repaired)
+            try:
+                data = json.loads(repaired)
+            except json.JSONDecodeError:
+                recovered = recover_question_prefix(repair_llm_json(cleaned, keep_tail=True))
+                if not recovered:
+                    raise
+                data = recovered
+                truncated = True
         questions_raw = data.get("questions", []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
+        if not isinstance(questions_raw, list):
+            return [], 0.0
 
         standardized: List[Dict[str, Any]] = []
         total_conf = 0.0
 
         for idx, q in enumerate(questions_raw):
-            qid = q.get("id") or idx + 1
+            if not isinstance(q, dict):
+                continue
+            qid = q.get("id") if type(q.get("id")) is int else idx + 1
             code = q.get("code") or f"EXTRACT-{qid:03d}"
-            stem = sanitize_latex(repair_math_delimiters(q.get("stem", "")))
+            stem = sanitize_latex(repair_math_delimiters(str(q.get("stem") or "")))
             fmt = q.get("item_format", "SINGLE_CHOICE")
             cog = q.get("cognitive_level", "RECOGNITION")
 
-            raw_conf = q.get("confidence") or q.get("confidence_score") or 95.0
-            conf = raw_conf if raw_conf > 1.0 else raw_conf * 100.0
+            try:
+                raw_conf = float(q.get("confidence", q.get("confidence_score", 95.0)))
+            except (TypeError, ValueError):
+                raw_conf = 75.0
+            conf = min(100.0, max(0.0, raw_conf if raw_conf > 1.0 else raw_conf * 100.0))
+            review_note = str(q.get("review_note") or "").strip()
+            if truncated:
+                review_note = review_note or "Phản hồi AI bị cắt. Đối chiếu với trang gốc."
+            if "[Cần đối chiếu]" in stem or not stem.strip():
+                review_note = review_note or "Đối chiếu phần thiếu trong đề bài."
 
             # Run auto-tagging to refine YCCD, lesson, and problem archetype
-            raw_opts = [str(opt.get("content", "")) for opt in q.get("options", [])]
+            raw_options = [option for option in q.get("options") or [] if isinstance(option, dict)]
+            raw_opts = [str(opt.get("content") or "") for opt in raw_options]
             auto_tags = auto_tag_question(stem=stem, options=raw_opts, subject="Toán học", grade="12")
             yccd = q.get("learning_outcome_code")
             lesson = q.get("lesson")
@@ -378,7 +476,7 @@ class AIProviderService:
                 "learning_outcome_code": yccd or "TOAN12.GT.01",
                 "problem_archetype": archetype or "Dạng toán cơ bản",
                 "stem": stem,
-                "explanation": sanitize_latex(repair_math_delimiters(q.get("explanation", ""))),
+                "explanation": sanitize_latex(repair_math_delimiters(str(q.get("explanation") or ""))),
                 "confidence": round(conf, 1),
                 "confidence_score": round(conf, 1),
                 "confidence_badge": "GREEN" if conf >= 95 else ("YELLOW" if conf >= 80 else "RED")
@@ -386,40 +484,54 @@ class AIProviderService:
 
             if fmt == "SINGLE_CHOICE":
                 opts = []
-                for o_idx, opt in enumerate(q.get("options", [])):
-                    c = sanitize_latex(repair_math_delimiters(str(opt.get("content", ""))))
+                for o_idx, opt in enumerate(raw_options):
+                    c = sanitize_latex(repair_math_delimiters(str(opt.get("content") or "")))
                     # Do not use {,} brackets for decimal numbers in answers
                     c = c.replace("{,}", ",")
                     # Normalize option text: strip redundant "A. " and normalize all-caps
                     c = normalize_option_text(c)
-                    lbl = opt.get("label", chr(65 + o_idx))
+                    lbl = str(opt.get("label") or chr(65 + o_idx)).strip().upper().rstrip(".)-: ")
                     opts.append({
                         "label": lbl,
                         "content": c,
-                        "is_correct": bool(opt.get("is_correct", False)),
+                        "is_correct": opt.get("is_correct") is True,
                         "is_fixed": bool(opt.get("is_fixed", False))
                     })
                 std_q["options"] = opts
+                if len(opts) != 4 or any(not opt["content"].strip() for opt in opts) or sum(opt["is_correct"] for opt in opts) != 1:
+                    review_note = review_note or "Đối chiếu phương án và đáp án của câu này."
 
             elif fmt == "TRUE_FALSE_GROUP":
                 subs = []
-                for s_idx, sub in enumerate(q.get("sub_statements", [])):
-                    c = sanitize_latex(repair_math_delimiters(str(sub.get("content", ""))))
-                    lbl = sub.get("label", chr(97 + s_idx))
+                sub_statements = [sub for sub in q.get("sub_statements") or [] if isinstance(sub, dict)]
+                for s_idx, sub in enumerate(sub_statements):
+                    c = sanitize_latex(repair_math_delimiters(str(sub.get("content") or "")))
+                    lbl = str(sub.get("label") or chr(97 + s_idx)).strip().lower().rstrip(".)-: ")
                     subs.append({
                         "label": lbl,
                         "content": c,
-                        "is_true": bool(sub.get("is_true", False)),
-                        "explanation": sanitize_latex(repair_math_delimiters(str(sub.get("explanation", ""))))
+                        "is_true": sub.get("is_true") if type(sub.get("is_true")) is bool else None,
+                        "explanation": sanitize_latex(repair_math_delimiters(str(sub.get("explanation") or "")))
                     })
                 std_q["sub_statements"] = subs
+                if len(subs) != 4 or any(not sub["content"].strip() or sub["is_true"] is None for sub in subs):
+                    review_note = review_note or "Đối chiếu các mệnh đề và đáp án Đúng/Sai."
 
             elif fmt == "SHORT_ANSWER":
-                raw_short = str(q.get("short_answer_value", "")).strip()
+                value = q.get("short_answer_value")
+                raw_short = str(value).strip() if value is not None else ""
                 # Clean any LaTeX formatting or curly brackets from short answers: 3{,}9 -> 3,9
                 clean_short = raw_short.replace("{,}", ",").replace("{", "").replace("}", "").replace("$", "").strip()
                 std_q["short_answer_value"] = clean_short
-                std_q["tolerance"] = float(q.get("tolerance", 0.0))
+                try:
+                    std_q["tolerance"] = float(q.get("tolerance") or 0.0)
+                except (TypeError, ValueError):
+                    std_q["tolerance"] = 0.0
+                if not clean_short:
+                    review_note = review_note or "Đối chiếu đáp số của câu này."
+
+            if review_note:
+                std_q["review_note"] = review_note
 
             standardized.append(std_q)
             total_conf += conf

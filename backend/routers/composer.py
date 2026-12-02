@@ -104,6 +104,7 @@ class ChatResponse(BaseModel):
     suggested_latex: Optional[str] = None
     exam_question_count: Optional[int] = None
     image_processing_failed: bool = False
+    image_draft: bool = False
     diff: Optional[DiffSuggestion] = None
     diffs: List[DiffSuggestion] = Field(default_factory=list)
 
@@ -1900,22 +1901,37 @@ def extract_diff_from_text(reply_text: str, current_latex: Optional[str], user_m
     return diffs[0] if diffs else None
 
 
-def image_exam_response(reply: str, finish_reason: str, *, allow_title_only: bool = False) -> ChatResponse:
-    if finish_reason.lower() in {"length", "max_tokens"}:
-        return ChatResponse(reply="Gemini hoặc nhà cung cấp AI đã dừng giữa đề vì giới hạn đầu ra. Hãy chia ảnh thành các nhóm nhỏ hơn hoặc tăng giới hạn đầu ra rồi thử lại.")
+TRANSCRIPTION_REVIEW = "[Cần đối chiếu]"
+TRANSCRIPTION_INSTRUCTIONS = (
+    "Chép tất cả nội dung đọc được và tiếp tục sang câu kế tiếp nếu có chỗ mờ. "
+    rf"Đặt \textbf{{{TRANSCRIPTION_REVIEW}}} trong văn bản gần chỗ thiếu hoặc chưa chắc chắn, ngoài công thức toán. "
+    "Giữ mọi câu đọc được một phần và đóng đủ môi trường LaTeX. Không tự thêm dữ kiện, đáp án hay lời giải. "
+    "Giáo viên sẽ chỉnh sửa bản nháp sau. Không yêu cầu gửi lại ảnh trong câu trả lời."
+)
+
+
+def image_exam_response(reply: str, finish_reason: str, *, allow_title_only: bool = False,
+                        allow_partial: bool = False) -> ChatResponse:
+    truncated = finish_reason.lower() in {"length", "max_tokens"}
+    if truncated and not allow_partial:
+        return ChatResponse(reply="Phản hồi AI bị cắt giữa đề vì giới hạn đầu ra.")
 
     reply = normalize_variation_tables(normalize_false_statement_markers(reply))
     fences = list(re.finditer(r'^[ \t]*\x60{3}([^\x60\r\n]*)\r?$', reply, re.MULTILINE))
+    unclosed_fence = len(fences) % 2 != 0
     blocks = []
-    if fences and len(fences) % 2 == 0:
-        for opening, closing in zip(fences[::2], fences[1::2]):
-            if opening.group(1).strip().lower() in {"", "latex", "tex"} and not closing.group(1).strip():
-                blocks.append(reply[opening.end():closing.start()])
+    for opening, closing in zip(fences[::2], fences[1::2]):
+        if opening.group(1).strip().lower() in {"", "latex", "tex"} and not closing.group(1).strip():
+            blocks.append(reply[opening.end():closing.start()])
+    if allow_partial and unclosed_fence and fences[-1].group(1).strip().lower() in {"", "latex", "tex"}:
+        blocks.append(reply[fences[-1].end():])
     if not fences:
         # Some providers return raw LaTeX without a Markdown fence.
-        raw = re.fullmatch(r'\s*(?=\\(?:documentclass|begin\s*\{(?:document|minipage|ex)\}|noindent))[\s\S]*\\end\s*\{(?:ex|document)\}\s*', reply)
+        raw = re.fullmatch(r'\s*(?=\\(?:documentclass|begin\s*\{(?:document|minipage|ex)\}|noindent|section\*?\s*\{))[\s\S]*\\end\s*\{(?:ex|document)\}\s*', reply)
         if raw:
             blocks = [raw.group(0)]
+        elif allow_partial and (start := re.search(r"\\begin\s*\{ex\}", reply)):
+            blocks = [reply[start.start():]]
 
     bodies = []
     for block in blocks:
@@ -1929,16 +1945,42 @@ def image_exam_response(reply: str, finish_reason: str, *, allow_title_only: boo
     latex = "\n\n".join(filter(None, bodies))
     code = re.sub(r'(?m)(?<!\\)%[^\n]*', '', latex)
     events = re.findall(r'\\(begin|end)\s*\{ex\}', code)
+    malformed = events != ["begin", "end"] * (len(events) // 2)
+    if malformed and allow_partial:
+        latex = recover_transcription_questions(latex)
+        events = ["begin", "end"] * len(re.findall(r'(?m)^\\begin\{ex\}', latex))
     has_heading = allow_title_only and re.search(r"\\(?:begin\s*\{minipage\}|section\*?\s*\{|textbf\s*\{)", latex)
-    if events != ["begin", "end"] * (len(events) // 2) or not (events or has_heading):
-        return ChatResponse(reply="Phản hồi AI chưa có các khối câu hỏi LaTeX hoàn chỉnh để nạp. Hãy gửi lại ảnh hoặc chia ảnh thành các nhóm nhỏ hơn.")
+    if ((malformed or unclosed_fence) and not allow_partial) or not (events or has_heading):
+        return ChatResponse(reply="Phản hồi AI chưa có khối câu hỏi LaTeX để nạp.")
 
-    return ChatResponse(reply=reply, suggested_latex=latex, exam_question_count=len(events) // 2)
+    return ChatResponse(reply=reply, suggested_latex=latex, exam_question_count=len(events) // 2,
+                        image_draft=truncated or malformed or unclosed_fence or TRANSCRIPTION_REVIEW in latex)
+
+
+def recover_transcription_questions(latex: str) -> str:
+    # An unfinished answer can include an open math mode or environment. Keep its
+    # readable text as literal LaTeX so the teacher can open and edit the draft.
+    pieces = re.split(r"(?m)(?<!\\)\\begin\s*\{ex\}", latex)
+    if len(pieces) == 1:
+        return ""
+    recovered = [pieces[0].strip()]
+    escapes = {"\\": r"\textbackslash{}", "~": r"\textasciitilde{}", "^": r"\textasciicircum{}"}
+    for piece in pieces[1:]:
+        parts = re.split(r"(?<!\\)\\end\s*\{ex\}", piece, maxsplit=1)
+        content = parts[0].strip()
+        if len(parts) == 1:
+            if not content:
+                continue
+            content = re.sub(r"[\\{}%$&#_~^]", lambda match: escapes.get(match[0], "\\" + match[0]), content)
+            content = rf"\textbf{{{TRANSCRIPTION_REVIEW}}} {content}"
+        recovered.append("\\begin{ex}\n" + content + "\n\\end{ex}")
+        if len(parts) == 2:
+            recovered.append(parts[1].strip())
+    return "\n\n".join(filter(None, recovered))
 
 
 IMAGE_CHAT_STREAM = "application/x-ndjson"
 IMAGE_PAGE_EMPTY = "QUESY_NO_QUESTION_START"
-IMAGE_PAGE_INCOMPLETE = "QUESY_INCOMPLETE_QUESTION"
 IMAGE_RETRY_ERRORS = {"timeout", "temporary", "too_large", "truncated", "incomplete"}
 
 
@@ -1946,18 +1988,16 @@ class ImageProviderError(Exception):
     pass
 
 
-def image_failure(reason: str, page: Optional[int] = None) -> ChatResponse:
+def image_failure(reason: str) -> ChatResponse:
     details = {
         "timeout": "Nhà cung cấp AI vẫn quá thời gian xử lý ảnh sau khi thử lại.",
         "temporary": "Nhà cung cấp AI tạm thời không phản hồi.",
         "too_large": "Ảnh vượt giới hạn dữ liệu của nhà cung cấp AI.",
         "busy": "Nhà cung cấp AI đang giới hạn lượt xử lý. Hãy thử lại sau ít phút.",
         "truncated": "Phản hồi AI bị cắt trước khi hoàn tất.",
-        "incomplete": "Chưa đọc được đầy đủ câu hỏi. Hãy kiểm tra độ rõ của ảnh và các trang liền kề.",
+        "incomplete": "Chưa trích xuất được câu hỏi từ ảnh.",
     }
     reply = details.get(reason, "Không thể xử lý ảnh với nhà cung cấp AI đang cấu hình.")
-    if page is not None:
-        reply = f"Chưa hoàn tất tại ảnh {page} theo thứ tự đính kèm. {reply}"
     return ChatResponse(reply=reply, image_processing_failed=True)
 
 
@@ -1978,7 +2018,7 @@ def process_copilot_images(
     initial_timeout = min(timeout, 90.0)
 
     with httpx.Client(timeout=initial_timeout) as client:
-        def send(payload_messages: list, limit: float) -> str:
+        def send(payload_messages: list, limit: float) -> tuple[str, str]:
             remaining = min(limit, deadline - time.monotonic())
             if cancelled() or remaining <= 0:
                 raise ImageProviderError("timeout")
@@ -1998,22 +2038,24 @@ def process_copilot_images(
                     502: "temporary", 503: "temporary", 504: "timeout", 522: "timeout", 524: "timeout",
                 }.get(error.status_code, "provider")
                 raise ImageProviderError(reason) from error
-            if finish.lower() in {"length", "max_tokens"}:
+            if not image_exam and finish.lower() in {"length", "max_tokens"}:
                 raise ImageProviderError("truncated")
             if not isinstance(reply, str) or not reply.strip():
                 raise ImageProviderError("incomplete")
-            return reply
+            return reply, finish
 
         first_error = "too_large"
+        first_draft = None
         if not image_exam or len(images) <= 4:
             try:
-                reply = send(messages, initial_timeout)
+                reply, finish = send(messages, initial_timeout)
                 if not image_exam:
                     return copilot_chat_response(req, reply)
-                response = image_exam_response(reply, "")
+                response = image_exam_response(reply, finish)
                 if response.suggested_latex:
-                    return response
+                    return describe_transcription_draft(response)
                 first_error = "incomplete"
+                first_draft = image_exam_response(reply, finish, allow_partial=True)
             except ImageProviderError as error:
                 first_error = str(error)
                 logger.info("Image copilot first attempt failed (%s, %d images)", first_error, len(images))
@@ -2022,93 +2064,118 @@ def process_copilot_images(
             return image_failure(first_error)
 
         if not image_exam or len(images) == 1:
-            retry_reasons = {"timeout", "temporary", "incomplete", "truncated"}
-            if first_error not in retry_reasons:
+            if first_error == "too_large":
                 return image_failure(first_error)
+            if first_draft and first_draft.suggested_latex:
+                return describe_transcription_draft(first_draft)
             report("Đang tự thử xử lý ảnh thêm một lần…")
             retry_messages = messages
             if first_error == "truncated":
                 user = messages[-1]
-                parts = user["content"]
-                retry_messages = [*messages[:-1], {
-                    **user, "content": [{
-                        "type": "text", "text": parts[0]["text"] +
-                        "\nTrả lời ngắn gọn, bỏ phần giải thích thêm. Giữ đủ nội dung trích từ ảnh.",
-                    }, *parts[1:]]
-                }]
+                retry_messages = [*messages[:-1], {**user, "content": [*user["content"], {
+                    "type": "text", "text": "Trả lời ngắn gọn, ưu tiên nội dung chính.",
+                }]}]
             try:
-                reply = send(retry_messages, max(timeout, 90))
+                reply, finish = send(retry_messages, max(timeout, 90))
             except ImageProviderError as error:
                 return image_failure(str(error))
             if not image_exam:
                 return copilot_chat_response(req, reply)
-            response = image_exam_response(reply, "")
-            return response if response.suggested_latex else image_failure("incomplete")
+            response = image_exam_response(reply, finish, allow_partial=True)
+            return describe_transcription_draft(response) if response.suggested_latex else image_failure("incomplete")
 
-        report("Đang xử lý từng ảnh để giảm thời gian chờ nhà cung cấp AI…")
+        report("Đang chép theo từng ảnh…")
         bodies = []
         count = 0
+        needs_review = []
+        stop_reason = "incomplete"
         for index, image in enumerate(images):
+            if cancelled() or time.monotonic() >= deadline:
+                needs_review.extend(range(index + 1, len(images) + 1))
+                break
             report(f"Đang đọc ảnh {index + 1}/{len(images)}…")
             next_image = images[index + 1:index + 2]
             prompt = (
-                f"Đây là ảnh {index + 1}/{len(images)} của một đề thi đang được chép sang LaTeX. "
-                "Chỉ xuất các câu có phần bắt đầu trong ẢNH ĐẦU TIÊN. "
-                "Bỏ qua phần nối tiếp của câu bắt đầu ở ảnh trước. "
-                "Ảnh thứ hai, nếu có, chỉ dùng để hoàn thiện câu bắt đầu trong ảnh đầu tiên; "
-                "không lấy các câu mới hay tiêu đề từ ảnh thứ hai. "
-                "Giữ tiêu đề đầu đề nếu có và tên phần khi chuyển phần. "
-                "Giữ nguyên thứ tự, không thêm lời giải hay dữ kiện ngoài nguồn. "
-                f"Nếu thiếu dữ kiện để hoàn thiện một câu, trả đúng dòng {IMAGE_PAGE_INCOMPLETE}. "
-                f"Nếu không có câu mới hay tiêu đề, trả đúng dòng {IMAGE_PAGE_EMPTY}. "
-                "Các trường hợp khác trả duy nhất một khối mã LaTeX, mỗi câu là "
+                f"Đây là ảnh {index + 1}/{len(images)} của đề thi. "
+                "Chỉ chép các câu có phần bắt đầu trong ẢNH ĐẦU TIÊN, giữ tiêu đề và tên phần ở ảnh này. "
+                "Ảnh kế tiếp chỉ bổ sung phần nối tiếp của các câu đó. "
+                "Giữ nguyên thứ tự. "
+                f"{TRANSCRIPTION_INSTRUCTIONS} "
+                f"Chỉ trả {IMAGE_PAGE_EMPTY} nếu ảnh không có đầu câu, tiêu đề hoặc tên phần. "
+                "Trả nội dung trong một khối LaTeX, mỗi câu dùng "
                 r"\begin{ex}...\end{ex}, không kèm preamble hay diff."
-                f"\nYêu cầu của giáo viên cho đề này: {req.message}"
+                f"\nYêu cầu của giáo viên: {req.message}"
             )
-            # If the adjacent page makes the request fail, try the current page on its own.
-            # The prompt still requires reporting a question that cannot be completed.
-            attempts = [[image, *next_image], [image]]
-            page_error = "incomplete"
-            for batch in attempts:
+            page_draft = None
+            for batch in ([[image, *next_image], [image]] if next_image else [[image]]):
                 try:
-                    reply = send([
+                    reply, finish = send([
                         {"role": "system", "content": (
-                            r"Chép chính xác đề Toán sang LaTeX ex_test. Dùng $...$ cho công thức, \dfrac cho phân số, "
-                            r"\choice, \choiceTF[1] hoặc \shortans theo loại câu. Dùng \True cho ý đúng và bỏ \False. "
-                            r"Căn giữa hình TikZ, dùng tkz-tab cho bảng biến thiên. Giữ lời giải có sẵn trong ảnh."
+                            r"Chép đề Toán sang LaTeX ex_test. Dùng $...$ cho công thức, \dfrac cho phân số, "
+                            r"\choice, \choiceTF[1] hoặc \shortans theo loại câu. Giữ lời giải có sẵn trong ảnh."
                         )},
                         {"role": "user", "content": [
                             {"type": "text", "text": prompt},
                             *({"type": "image_url", "image_url": {"url": url}} for url in batch),
                         ]},
                     ], max(timeout, 60))
+                except BillingError:
+                    if not count and not (first_draft and first_draft.suggested_latex):
+                        raise
+                    stop_reason = "billing"
+                    break
                 except ImageProviderError as error:
-                    page_error = str(error)
-                    if page_error in IMAGE_RETRY_ERRORS and not cancelled():
+                    stop_reason = str(error)
+                    if stop_reason in IMAGE_RETRY_ERRORS and not cancelled():
                         continue
                     break
-                if reply.strip() == IMAGE_PAGE_INCOMPLETE:
-                    page_error = "incomplete"
-                    break
                 if reply.strip() == IMAGE_PAGE_EMPTY:
-                    page_error = ""
+                    if page_draft is None:
+                        page_draft = ChatResponse(reply="")
                     break
-                response = image_exam_response(reply, "", allow_title_only=index == 0)
-                if response.suggested_latex:
-                    bodies.append(response.suggested_latex)
-                    count += response.exam_question_count or 0
-                    page_error = ""
+                candidate = image_exam_response(reply, finish, allow_title_only=True)
+                if candidate.suggested_latex:
+                    page_draft = candidate
                     break
-                page_error = "incomplete"
-            if page_error:
-                return image_failure(page_error, page=index + 1)
+                candidate = image_exam_response(reply, finish, allow_title_only=True, allow_partial=True)
+                if candidate.suggested_latex and (
+                    page_draft is None or (candidate.exam_question_count or 0) >= (page_draft.exam_question_count or 0)
+                ):
+                    page_draft = candidate
+                stop_reason = "incomplete"
+
+            if page_draft and page_draft.suggested_latex:
+                bodies.append(page_draft.suggested_latex)
+                count += page_draft.exam_question_count or 0
+                if page_draft.image_draft:
+                    needs_review.append(index + 1)
+            elif page_draft is None:
+                needs_review.append(index + 1)
+                bodies.append(r"\par\noindent\textbf{" + f"[Ảnh {index + 1}: chưa có nội dung chép được]" + "}")
+            if stop_reason in {"busy", "billing"}:
+                needs_review.extend(range(index + 2, len(images) + 1))
+                break
 
     if not count:
-        return image_failure("incomplete")
+        if first_draft and first_draft.suggested_latex:
+            return describe_transcription_draft(first_draft)
+        return image_failure(stop_reason)
+    if needs_review:
+        pages = ", ".join(map(str, needs_review))
+        return ChatResponse(
+            reply=f"Đã chép {count} câu vào bản nháp. Cần đối chiếu ảnh {pages}.",
+            suggested_latex="\n\n".join(bodies), exam_question_count=count, image_draft=True,
+        )
     return ChatResponse(
         reply=f"Đã đọc {len(images)} ảnh và ghép {count} câu theo thứ tự đính kèm.",
         suggested_latex="\n\n".join(bodies), exam_question_count=count,
     )
+
+
+def describe_transcription_draft(response: ChatResponse) -> ChatResponse:
+    if response.image_draft:
+        response.reply = f"Đã chép {response.exam_question_count} câu vào bản nháp để đối chiếu và chỉnh sửa."
+    return response
 
 
 def copilot_chat_response(req: ChatRequest, reply: str) -> ChatResponse:
@@ -2258,7 +2325,7 @@ def build_copilot_response(
             r"\b(?:(?:soan|go|chep|viet|tao|dung|so hoa|trich xuat|nhan dang|chuyen|nhap)"
             r"\s+(?:lai\s+)?(?:toan bo\s+)?de"
             r"|(?:so hoa|trich xuat|nhan dang|chep|go lai)\s+(?:(?:toan bo|tat ca)\s+)?(?:cac\s+)?cau hoi"
-            r"|tron bo de|toan bo de|(?:all|full|whole|entire)\s+(?:the\s+)?(?:exam|test))\b",
+            r"|go lai|chep lai|danh may|tron bo de|toan bo de|(?:all|full|whole|entire)\s+(?:the\s+)?(?:exam|test))\b",
             intent,
         ))
     if image_exam:
@@ -2269,7 +2336,8 @@ def build_copilot_response(
         prompt += (
             f"Soạn toàn bộ đề từ {len(req.images)} ảnh đính kèm. Dựa vào số câu và số trang in trên ảnh "
             "để xếp theo thứ tự gốc, ghép câu bị chia giữa hai ảnh và giữ mỗi câu đúng một lần khi các ảnh chồng nhau. "
-            "Giữ tiêu đề, các phần và mọi câu nhìn thấy được, ghi chú riêng nếu có chỗ không đọc được. "
+            "Giữ tiêu đề, các phần và mọi câu nhìn thấy được. "
+            f"{TRANSCRIPTION_INSTRUCTIONS} "
             "Trả toàn bộ thân đề trong một khối LaTeX hoàn chỉnh, không kèm preamble và không trả diff."
         )
 

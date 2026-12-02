@@ -5025,7 +5025,7 @@ def test_composer_recovers_image_exam_in_order(initial_failure):
     assert calls == [images, images[:2], images[1:3], images[2:], images[3:]]
 
 
-def test_composer_does_not_publish_partial_exam_after_split():
+def test_composer_keeps_transcribing_after_an_unreadable_image():
     import httpx
 
     service = MagicMock(api_key="test-key", provider="custom", model="test", base_url="http://mock/v1", timeout=60)
@@ -5033,18 +5033,35 @@ def test_composer_does_not_publish_partial_exam_after_split():
         httpx.Response(504),
         httpx.Response(200, json={"choices": [{"message": {"content": r"\begin{ex}Câu đã đọc.\end{ex}"}}]}),
         httpx.Response(200, json={"choices": [{"message": {"content": "QUESY_INCOMPLETE_QUESTION"}}]}),
+        httpx.Response(200, json={"choices": [{"message": {"content": "QUESY_INCOMPLETE_QUESTION"}}]}),
+        httpx.Response(200, json={"choices": [{"message": {"content": r"\begin{ex}Câu trang ba.\end{ex}"}}]}),
     ])
     http_client = httpx.Client(transport=httpx.MockTransport(lambda _: next(replies)))
     with patch("backend.routers.composer.default_ai_provider_service", service), patch(
         "backend.routers.composer.httpx.Client", return_value=http_client
     ):
         response = client.post("/api/v1/composer/chat", json={
-            "message": "soạn đề", "images": ["data:image/png;base64,first", "data:image/png;base64,second"],
+            "message": "Gõ lại giúp tôi", "images": [f"data:image/png;base64,page{i}" for i in range(3)],
         })
     result = response.json()
-    assert result["image_processing_failed"] is True
-    assert result["suggested_latex"] is None
+    assert result["image_processing_failed"] is False
+    assert result["image_draft"] is True
+    assert result["exam_question_count"] == 2
     assert "ảnh 2" in result["reply"]
+    latex = result["suggested_latex"]
+    assert latex.index("Câu đã đọc.") < latex.index("Ảnh 2") < latex.index("Câu trang ba.")
+
+
+def test_composer_returns_a_single_image_draft_when_output_is_truncated():
+    from backend.routers.composer import image_exam_response
+
+    partial = "```latex\n" + r"\begin{ex}Câu đầu.\end{ex}" + "\n" + r"\begin{ex}Tìm $x"
+    result = image_exam_response(partial, "MAX_TOKENS", allow_partial=True)
+    assert result.image_draft
+    assert result.exam_question_count == 2
+    assert r"\begin{ex}" in result.suggested_latex
+    assert r"\textbf{[Cần đối chiếu]} Tìm \$x" in result.suggested_latex
+    assert result.suggested_latex.count(r"\end{ex}") == 2
 
 
 def test_composer_respects_image_provider_rate_limit():

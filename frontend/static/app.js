@@ -1253,6 +1253,7 @@
               Chọn câu ${index + 1}
             </label>
           </div>
+          ${q.review_note ? `<p class="text-xs font-medium text-amber-800">${q.source_page ? `Trang ${escapeHtml(String(q.source_page))} · ` : ''}Cần đối chiếu. ${escapeHtml(q.review_note)}</p>` : ''}
           ${formatStemForDisplay(q.stem, false, q.image_urls)}
           ${answers ? `<ul class="space-y-1 text-xs text-slate-700">${answers}</ul>` : ''}
           ${q.explanation ? `<details class="question-explanation"><summary>Lời giải</summary>${formatStemForDisplay(q.explanation)}</details>` : ''}
@@ -1681,10 +1682,14 @@
               short_answer_value: String(question.short_answer_value ?? question.short_answer_key ?? question.expected_answer ?? ''),
             })),
           });
+          const reviewPages = data.review_pages || [];
+          const extractedMessage = `Đã trích xuất ${job.questions.length} câu. Đối chiếu với tài liệu nguồn trước khi lưu.`;
           const messages = {
             FAILED: data.error_message || 'Xử lý tệp thất bại. Kiểm tra tệp hoặc thử lại.',
             COMPLETED: 'Lượt số hóa này đã được lưu.',
-            EXTRACTED: `Đã trích xuất ${job.questions.length} câu. Đối chiếu với tài liệu nguồn trước khi lưu.`,
+            EXTRACTED: reviewPages.length
+              ? `${extractedMessage} Trang chưa có câu được trích xuất: ${reviewPages.join(', ')}.`
+              : extractedMessage,
           };
           setDigitizeStatus(messages[data.status]);
           renderDigitizeStudio();
@@ -1842,12 +1847,14 @@
     if (state.currentTab === 'digitize' && format === 'SINGLE_CHOICE') {
       const existing = state.activeEditingQuestion.options || [];
       state.activeEditingQuestion.options = [...'ABCD'].map((label, index) => ({
-        content: '', is_correct: false, ...existing[index], label,
+        content: '', is_correct: false,
+        ...(existing.find(option => String(option.label || '').toUpperCase() === label) || (!existing[index]?.label && existing[index])), label,
       }));
     } else if (state.currentTab === 'digitize' && format === 'TRUE_FALSE_GROUP') {
       const existing = state.activeEditingQuestion.sub_statements || [];
       state.activeEditingQuestion.sub_statements = [...'abcd'].map((label, index) => ({
-        content: '', is_true: null, ...existing[index], label,
+        content: '', is_true: null,
+        ...(existing.find(statement => String(statement.label || '').toLowerCase() === label) || (!existing[index]?.label && existing[index])), label,
       }));
     }
 
@@ -7572,15 +7579,15 @@ $y = -(x-2)^2 + 1 \\le 1$. Đạt được khi $x = 2$.
     },
 
     formatImageExam(message, index) {
-      const { latex, questionCount } = message.imageExam;
+      const { latex, questionCount, draft } = message.imageExam;
       const note = message.content.replace(/^[ \t]*\x60{3}[ \t]*(?:latex|tex)?[ \t]*\r?\n[\s\S]*?^[ \t]*\x60{3}[ \t]*\r?$/gim, '').trim();
       return `
         <div class="space-y-2" data-image-exam-result>
-          <p>Đã nhận ${questionCount} câu hỏi từ ảnh.</p>
+          ${draft ? '' : `<p>Đã nhận ${questionCount} câu hỏi từ ảnh.</p>`}
           ${note && !note.includes('\\begin{ex}') ? '<p class="whitespace-pre-wrap">' + escapeHtml(note) + '</p>' : ''}
           <button type="button" data-load-image-exam onclick="app.composer.loadImageExam(${index})"
               class="rounded bg-brand-600 px-3 py-1.5 text-white font-semibold hover:bg-brand-500">
-            Nạp toàn bộ ${questionCount} câu vào trình soạn thảo
+            ${draft ? 'Nạp bản nháp vào trình soạn thảo' : `Nạp toàn bộ ${questionCount} câu vào trình soạn thảo`}
           </button>
           <details>
             <summary class="cursor-pointer">Xem mã LaTeX</summary>
@@ -7602,7 +7609,7 @@ $y = -(x-2)^2 + 1 \\le 1$. Đạt được khi $x = 2$.
       this.handleEditorInput();
       clearTimeout(this.compileTimer);
       this.compile(true);
-      showToast('Đã nạp toàn bộ ' + exam.questionCount + ' câu vào trình soạn thảo.', 'success');
+      showToast(exam.draft ? 'Đã nạp bản nháp để chỉnh sửa.' : `Đã nạp toàn bộ ${exam.questionCount} câu vào trình soạn thảo.`, 'success');
     },
 
     formatAssistantContent(text, diff) {
@@ -7925,7 +7932,7 @@ $y = -(x-2)^2 + 1 \\le 1$. Đạt được khi $x = 2$.
 
           let diff = diffs.length ? diffs[0] : null;
           const imageExam = data.exam_question_count > 0 && data.suggested_latex
-            ? { latex: data.suggested_latex, questionCount: data.exam_question_count }
+            ? { latex: data.suggested_latex, questionCount: data.exam_question_count, draft: data.image_draft }
             : undefined;
           this.chatHistory.push({ role: 'assistant', content: data.reply, diff: diff || null, diffs, imageExam });
           this.archiveCurrentSession();
