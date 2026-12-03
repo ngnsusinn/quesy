@@ -360,9 +360,10 @@ def get_taxonomy_tree(
             raise HTTPException(status_code=404, detail="No subjects found in database")
         subject_id = subj.id
     else:
-        subj = db.query(Subject).filter(Subject.id == subject_id).first()
+        subj = db.query(Subject).filter((Subject.id == subject_id) | (Subject.code == subject_id)).first()
         if not subj:
             raise HTTPException(status_code=404, detail="Subject not found")
+        subject_id = subj.id
 
     if not grade_id:
         grd = db.query(Grade).filter(Grade.code == "GRADE_12").first() or db.query(Grade).first()
@@ -370,9 +371,10 @@ def get_taxonomy_tree(
             raise HTTPException(status_code=404, detail="No grades found in database")
         grade_id = grd.id
     else:
-        grd = db.query(Grade).filter(Grade.id == grade_id).first()
+        grd = db.query(Grade).filter((Grade.id == grade_id) | (Grade.code == grade_id)).first()
         if not grd:
             raise HTTPException(status_code=404, detail="Grade not found")
+        grade_id = grd.id
 
     # Fetch strands for this subject and grade
     strands = db.query(ContentStrand).filter(

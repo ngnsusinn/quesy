@@ -1446,7 +1446,8 @@
       }
       if (!response.ok) throw digitizeResponseError(result, 'Chưa lưu được câu hỏi.');
       job.status = 'COMPLETED';
-      setDigitizeStatus(`Đã lưu ${result.committed_count} câu hỏi vào ngân hàng.`);
+      const reviewTags = result.unclassified_count ? ` ${result.unclassified_count} câu cần bổ sung YCCĐ hoặc dạng bài để dùng trong ma trận.` : '';
+      setDigitizeStatus(`Đã lưu ${result.committed_count} câu hỏi vào ngân hàng.${reviewTags}`);
       await refreshBankSummary();
     } catch (error) {
       if (job.status !== 'COMPLETED') setDigitizeStatus(error.message);
@@ -1703,6 +1704,7 @@
           else clearStagedPreviews();
           Object.assign(job, {
             status: data.status, filename: data.filename, fileType: data.file_type,
+            subject_id: data.subject_id, grade_id: data.grade_id,
             previewUrl: data.preview_url, previewImages: data.preview_images || [],
             totalPages: Math.max(1, data.total_pages || oldFileCount),
             currentPage: 1,
@@ -1831,32 +1833,57 @@
       .replace(/>/g, '&gt;');
   }
 
-  function openQuestionEditorModal(qId) {
+  let questionEditorOutcomes = [];
+
+  function updateQuestionEditorArchetypes(archetypeId = '') {
+    const outcomeId = document.getElementById('q-edit-yccd').value;
+    const archetypes = questionEditorOutcomes.find(outcome => outcome.id === outcomeId)?.archetypes || [];
+    const select = document.getElementById('q-edit-archetype');
+    select.replaceChildren(new Option('Tự nhận diện', ''), ...archetypes.map(item => new Option(item.name, item.id)));
+    select.value = archetypes.some(item => item.id === archetypeId) ? archetypeId : '';
+    document.getElementById('q-edit-archetype-field').classList.toggle('hidden', !archetypes.length);
+  }
+
+  async function openQuestionEditorModal(qId) {
     const q = (state.digitizeJob && state.digitizeJob.questions && state.digitizeJob.questions.find((x) => String(x.id) === String(qId))) ||
               (state.itemBank && state.itemBank.find((x) => String(x.id) === String(qId)));
     if (!q) return;
 
-    state.activeEditingQuestion = JSON.parse(JSON.stringify(q));
     const modal = document.getElementById('question-editor-modal');
     if (!modal) return;
+    const editing = JSON.parse(JSON.stringify(q));
+    state.activeEditingQuestion = editing;
 
     const digIndex = state.digitizeJob && state.digitizeJob.questions ? state.digitizeJob.questions.findIndex((x) => String(x.id) === String(qId)) : -1;
+    const scope = digIndex >= 0 ? state.digitizeJob : q;
+    const query = new URLSearchParams();
+    if (scope.subject_id) query.set('subject_id', scope.subject_id);
+    if (scope.grade_id) query.set('grade_id', scope.grade_id);
+    let tree;
+    try {
+      tree = await apiJson('/taxonomy/tree?' + query);
+    } catch (error) {
+      if (state.activeEditingQuestion === editing) {
+        closeQuestionEditorModal();
+        showToast('Không tải được danh mục YCCĐ. ' + error.message, 'error');
+      }
+      return;
+    }
+    if (state.activeEditingQuestion !== editing) return;
+    questionEditorOutcomes = tree.strands.flatMap(strand => strand.topics.flatMap(topic =>
+      topic.lessons.flatMap(lesson => lesson.learning_outcomes)));
     const titleIndex = digIndex >= 0 ? digIndex + 1 : (state.itemBank ? state.itemBank.findIndex((x) => String(x.id) === String(qId)) + 1 : 1);
     document.getElementById('q-modal-title').innerText = `Chỉnh Sửa Câu ${titleIndex} (${q.code || 'QUESTION'})`;
 
     document.getElementById('q-edit-format').value = q.item_format || 'SINGLE_CHOICE';
     document.getElementById('q-edit-cognitive').value = q.cognitive_level || 'RECOGNITION';
     const yccd = document.getElementById('q-edit-yccd');
-    const assigned = q.learning_outcome_id || q.learning_outcome_code || (digIndex < 0 ? 'TOAN12.GT.01' : '');
-    for (const option of [...yccd.options]) {
-      if (option.dataset.digitizeLabel) option.remove();
-    }
-    if (![...yccd.options].some((option) => option.value === assigned)) {
-      const option = new Option(q.learning_outcome_code || assigned || 'Chưa gán', assigned);
-      option.dataset.digitizeLabel = 'true';
-      yccd.add(option);
-    }
-    yccd.value = assigned;
+    const assigned = questionEditorOutcomes.find(outcome =>
+      outcome.id === q.learning_outcome_id || outcome.code === q.learning_outcome_id);
+    yccd.replaceChildren(new Option(digIndex >= 0 ? 'Tự nhận diện khi lưu' : 'Chưa gán', ''),
+      ...questionEditorOutcomes.map(outcome => new Option(`${outcome.code} · ${outcome.description}`, outcome.id)));
+    yccd.value = assigned?.id || '';
+    updateQuestionEditorArchetypes(q.problem_archetype_id);
     document.getElementById('q-edit-stem').value = q.stem || '';
     document.getElementById('q-edit-explanation').value = q.explanation || '';
 
@@ -1986,7 +2013,7 @@
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <span class="text-[11px] text-purple-700 mb-1 block">Chuỗi kết quả số / ký tự:</span>
-              <input type="text" id="q-edit-short-val" value="${escapeHtml(cleanShortAnswer(q.short_answer_value))}" class="w-full text-xs font-mono font-bold rounded-lg border border-purple-300 p-2 bg-white" placeholder="Ví dụ: 12 hoặc -3.5">
+              <input type="text" id="q-edit-short-val" value="${escapeHtml(cleanShortAnswer(q.short_answer_value ?? q.short_answer_key))}" class="w-full text-xs font-mono font-bold rounded-lg border border-purple-300 p-2 bg-white" placeholder="Ví dụ: 12 hoặc -3.5">
             </div>
             <div>
               <span class="text-[11px] text-purple-700 mb-1 block">Dung sai sai số ($\\pm$):</span>
@@ -2171,11 +2198,8 @@
 
     q.item_format = document.getElementById('q-edit-format').value;
     q.cognitive_level = document.getElementById('q-edit-cognitive').value;
-    q.learning_outcome_code = document.getElementById('q-edit-yccd').value;
-    q.learning_outcome_id = q.learning_outcome_code || null;
-    if (q.learning_outcome_id !== original.learning_outcome_id && q.learning_outcome_code !== original.learning_outcome_code) {
-      q.problem_archetype_id = null;
-    }
+    q.learning_outcome_id = document.getElementById('q-edit-yccd').value || null;
+    q.problem_archetype_id = document.getElementById('q-edit-archetype').value || null;
     q.stem = formatLatexRules(stemField.value.trim());
     q.explanation = formatLatexRules(document.getElementById('q-edit-explanation').value.trim());
 
@@ -2204,6 +2228,7 @@
           item_format: q.item_format,
           cognitive_level: q.cognitive_level,
           learning_outcome_id: q.learning_outcome_id,
+          problem_archetype_id: q.problem_archetype_id,
           stem: q.stem,
           explanation: q.explanation,
           options: q.options || [],
@@ -2485,9 +2510,9 @@
       if (yccdFilter !== 'all' && item.learning_outcome_id !== yccdFilter) return false;
       if (cogFilter !== 'all' && item.cognitive_level !== cogFilter) return false;
       if (formatFilter !== 'all' && item.item_format !== formatFilter) return false;
-      if (archetypeFilter !== 'all' && item.archetype_id !== archetypeFilter) return false;
+      if (archetypeFilter !== 'all' && item.problem_archetype_id !== archetypeFilter) return false;
       if (searchFilter) {
-        const text = `${item.code} ${item.stem} ${item.learning_outcome_id} ${item.explanation || ''}`.toLowerCase();
+        const text = `${item.code || ''} ${item.stem} ${item.learning_outcome_code || ''} ${item.explanation || ''}`.toLowerCase();
         if (!text.includes(searchFilter)) return false;
       }
       return true;
@@ -2702,9 +2727,9 @@
       if (yccdFilter !== 'all' && item.learning_outcome_id !== yccdFilter) return false;
       if (cogFilter !== 'all' && item.cognitive_level !== cogFilter) return false;
       if (formatFilter !== 'all' && item.item_format !== formatFilter) return false;
-      if (archetypeFilter !== 'all' && item.archetype_id !== archetypeFilter) return false;
+      if (archetypeFilter !== 'all' && item.problem_archetype_id !== archetypeFilter) return false;
       if (searchFilter) {
-        const text = `${item.code} ${item.stem} ${item.learning_outcome_id} ${item.explanation || ''}`.toLowerCase();
+        const text = `${item.code || ''} ${item.stem} ${item.learning_outcome_code || ''} ${item.explanation || ''}`.toLowerCase();
         if (!text.includes(searchFilter)) return false;
       }
       return true;
@@ -2822,7 +2847,7 @@
             </td>
             <td>
               <span class="px-1.5 py-0.5 rounded bg-brand-600/[0.08] text-brand-600 text-[10px] font-bold font-mono">
-                ${q.learning_outcome_id || 'TOAN12'}
+                ${escapeHtml(q.learning_outcome_code || 'Chưa gán YCCĐ')}
               </span>
             </td>
             <td class="font-medium text-slate-800 max-w-md truncate">
@@ -2879,7 +2904,7 @@
                   ${cogLabels[q.cognitive_level] || q.cognitive_level}
                 </span>
                 <span class="px-2 py-0.5 rounded-md bg-brand-600/[0.08] text-brand-600 text-[11px] font-bold border border-brand-600/[0.15] font-mono">
-                  ${q.learning_outcome_id || 'TOAN12'}
+                  ${escapeHtml(q.learning_outcome_code || 'Chưa gán YCCĐ')}
                 </span>
                 <span class="text-slate-500 text-[11px] font-medium">• ${formatLabels[q.item_format] || q.item_format}</span>
                 <span class="text-slate-400 text-[11px]">• ${q.source_ref || 'Thông tư 32'}</span>
@@ -4767,7 +4792,7 @@
       <div class="p-3 bg-slate-50 rounded-xl border border-slate-200/80 space-y-2">
         <div class="flex items-center justify-between text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
           <span>Phân loại cấu trúc kiến thức</span>
-          <span class="text-brand-600 font-mono font-bold">${q.learning_outcome_id || 'TOAN12.GT.01'}</span>
+          <span class="text-brand-600 font-mono font-bold">${escapeHtml(q.learning_outcome_code || 'Chưa gán YCCĐ')}</span>
         </div>
         <div class="flex flex-wrap gap-1.5 text-[11px]">
           <span class="px-2 py-0.5 bg-white border border-slate-200 rounded-md text-slate-700">Môn: <strong>Toán</strong></span>
@@ -8648,7 +8673,8 @@ $y = -(x-2)^2 + 1 \\le 1$. Đạt được khi $x = 2$.
         });
         const data = await res.json();
         if (res.ok && data.success) {
-          showToast(data.message || `Đã lưu thành công ${data.total_saved} câu hỏi vào Ngân hàng!`, 'success');
+          const reviewTags = data.unclassified_count ? ` ${data.unclassified_count} câu cần bổ sung YCCĐ hoặc dạng bài để dùng trong ma trận.` : '';
+          showToast(data.message + reviewTags, data.unclassified_count ? 'warning' : 'success');
           if (state.currentTab === 'itembank') await fetchQuestionsFromDB();
           else await refreshBankSummary();
         } else {
@@ -8748,6 +8774,7 @@ $y = -(x-2)^2 + 1 \\le 1$. Đạt được khi $x = 2$.
     resetStagedFiles,
     startAIDigitize,
     openQuestionEditorModal,
+    updateQuestionEditorArchetypes,
     closeQuestionEditorModal,
     handleQuestionFormatChangeInModal,
     setModalCorrectChoice,

@@ -235,6 +235,10 @@ class Question(Base):
     learning_outcome = relationship("LearningOutcome", back_populates="questions")
     problem_archetype = relationship("ProblemArchetype", back_populates="questions")
 
+    @property
+    def learning_outcome_code(self):
+        return self.learning_outcome.code if self.learning_outcome else None
+
     options = relationship(
         "QuestionOption",
         back_populates="question",

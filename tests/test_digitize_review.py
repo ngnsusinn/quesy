@@ -52,12 +52,19 @@ def test_digitize_review_saves_only_selected_questions(tmp_path, monkeypatch):
         assert client.post(base + "/commit", headers=owner, json={"questions": [bad_true_false]}).status_code == 422
         assert client.get(base, headers=owner).json()["status"] == "EXTRACTED"
 
-        reviewed = {**questions[1], "stem": f"Câu đã hậu kiểm {uuid4().hex}"}
+        reviewed = {**questions[1], "stem": f"Tính bán kính của mặt cầu trong không gian Oxyz. {uuid4().hex}"}
         committed = client.post(base + "/commit", headers=owner, json={"questions": [reviewed]})
         assert committed.status_code == 200, committed.text
         assert committed.json()["committed_count"] == 1
+        assert committed.json()["unclassified_count"] == 0
         item_id = committed.json()["question_ids"][0]
-        assert client.get(f"/api/v1/questions/{item_id}", headers=owner).json()["stem"] == reviewed["stem"]
+        saved = client.get(f"/api/v1/questions/{item_id}", headers=owner).json()
+        assert saved["stem"] == reviewed["stem"]
+        assert saved["learning_outcome_code"] == "TOAN12.HH.04"
+        inventory = client.get("/api/v1/matrices/bank-inventory", headers=owner, params={
+            "subject_id": "TOAN", "grade_id": "GRADE_12",
+        }).json()["inventory"]
+        assert inventory[saved["problem_archetype_id"]][saved["item_format"]][saved["cognitive_level"]] >= 1
         assert client.post(base + "/commit", headers=owner, json={"questions": [reviewed]}).status_code == 409
         assert client.get(base, headers=owner).json()["status"] == "COMPLETED"
 

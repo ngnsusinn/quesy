@@ -47,6 +47,7 @@ from backend.services.ai_provider_service import default_ai_provider_service
 from backend.services.ai_billing import BillingError
 from backend.services.ai_client import AIProviderError, ai_is_configured, generate_reply
 from backend.services.latex_converter import normalize_variation_tables
+from backend.services.tagging_service import BankQuestionTagger, classify_cognitive_level
 
 logger = logging.getLogger("quesy.composer")
 PDF_STORAGE_ERRORS = (BotoCoreError, ClientError, S3UploadFailedError)
@@ -3398,26 +3399,25 @@ def save_to_question_bank(req: SaveToBankRequest, db: Session = Depends(get_db))
     if not questions_data:
         return {"success": False, "total_saved": 0, "counts": {"single_choice": 0, "true_false": 0, "short_answer": 0}, "message": "Không tìm thấy câu hỏi hợp lệ trong định dạng LaTeX."}
 
-    from backend.services.tagging_service import suggest_auto_tagging
+    tagger = BankQuestionTagger(db)
     saved_count = 0
+    unclassified_count = 0
     counts = {"single_choice": 0, "true_false": 0, "short_answer": 0}
 
     for q_data in questions_data:
         try:
             fmt = q_data.get("item_format", "SINGLE_CHOICE")
             stem = q_data["stem"]
-            tags = suggest_auto_tagging(stem=stem, db=db)
-            
-            cognitive_level = q_data.get("cognitive_level") or tags.get("cognitive_level", "RECOGNITION")
-            learning_outcome_id = tags.get("learning_outcome_id")
+            details = [entry["content"] for entry in (q_data.get("options") or q_data.get("sub_statements") or [])]
+            tags = tagger.resolve(stem, details)
 
             q = Question(
                 stem=stem,
                 item_format=fmt,
                 short_answer_key=q_data.get("short_answer_value") or q_data.get("short_answer_key"),
                 tolerance=q_data.get("tolerance", 0.0),
-                cognitive_level=cognitive_level,
-                learning_outcome_id=learning_outcome_id,
+                cognitive_level=classify_cognitive_level(stem),
+                **tags,
                 status="APPROVED"
             )
             if fmt == "SINGLE_CHOICE":
@@ -3447,6 +3447,8 @@ def save_to_question_bank(req: SaveToBankRequest, db: Session = Depends(get_db))
                     ))
             db.add(q)
             saved_count += 1
+            if not q.problem_archetype_id:
+                unclassified_count += 1
         except Exception as e:
             logger.warning(f"Error saving question to bank: {e}")
 
@@ -3454,6 +3456,7 @@ def save_to_question_bank(req: SaveToBankRequest, db: Session = Depends(get_db))
     return {
         "success": True,
         "total_saved": saved_count,
+        "unclassified_count": unclassified_count,
         "count": saved_count,
         "counts": counts,
         "message": f"Đã lưu {saved_count} câu hỏi ({counts['single_choice']} trắc nghiệm, {counts['true_false']} đúng/sai, {counts['short_answer']} trả lời ngắn) vào Ngân hàng câu hỏi!"

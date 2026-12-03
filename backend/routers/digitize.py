@@ -20,9 +20,9 @@ from backend.config import ASSETS_DIR as STORAGE_ASSETS_DIR
 from backend.config import UPLOADS_DIR as STORAGE_UPLOADS_DIR
 from backend.config import SERVERLESS, settings
 from backend.database import get_db
-from backend.models import AIDigitizeJob, Question, QuestionOption, SubStatement, LearningOutcome, User
+from backend.models import AIDigitizeJob, Question, QuestionOption, SubStatement, User
 from backend.services.ai_parser import process_digitize_job, process_digitize_job_2pass, parse_document_file
-from backend.services.tagging_service import suggest_auto_tagging
+from backend.services.tagging_service import BankQuestionTagger, classify_cognitive_level
 from backend.services.latex_converter import extract_and_convert_docx_content
 from backend.services.ai_provider_service import default_ai_provider_service
 from backend.services.auth_service import get_current_active_user
@@ -104,8 +104,9 @@ class CommitSubStatementPayload(BaseModel):
 class CommitQuestionItem(BaseModel):
     stem: str
     item_format: str = "SINGLE_CHOICE"
-    cognitive_level: str = "RECOGNITION"
+    cognitive_level: Optional[str] = None
     learning_outcome_id: Optional[str] = None
+    learning_outcome_code: Optional[str] = None
     problem_archetype_id: Optional[str] = None
     explanation: Optional[str] = None
     source_reference: Optional[str] = None
@@ -125,6 +126,7 @@ class CommitJobRequest(BaseModel):
 class CommitJobResponse(BaseModel):
     job_id: str
     committed_count: int
+    unclassified_count: int
     question_ids: List[str]
     message: str
 
@@ -660,13 +662,11 @@ def commit_reviewed_questions(
             detail="Chọn ít nhất một câu hỏi để lưu vào ngân hàng."
         )
 
-    # Find a default YCCĐ if not specified
-    fallback_yccd = db.query(LearningOutcome).first()
+    tagger = BankQuestionTagger(db, job.subject_id, job.grade_id)
     default_yccd_id = payload.default_learning_outcome_id if payload else None
-    if not default_yccd_id and fallback_yccd:
-        default_yccd_id = fallback_yccd.id
 
     committed_ids = []
+    unclassified_count = 0
     q_status = payload.status if payload and payload.status else "APPROVED"
     claimed = db.update(
         AIDigitizeJob, AIDigitizeJob.id == job_id, AIDigitizeJob.status == "EXTRACTED",
@@ -676,16 +676,6 @@ def commit_reviewed_questions(
         raise HTTPException(409, "Lượt số hóa này đã được lưu.")
 
     for index, item in enumerate(items_to_commit, 1):
-        yccd_id = item.get("learning_outcome_id") or default_yccd_id
-        if yccd_id:
-            outcome = db.query(LearningOutcome).filter(
-                (LearningOutcome.id == yccd_id) | (LearningOutcome.code == yccd_id)
-            ).first()
-            if not outcome:
-                raise HTTPException(422, f"Câu {index} có mã yêu cầu cần đạt không tồn tại.")
-            yccd_id = outcome.id
-        archetype_id = item.get("problem_archetype_id")
-        cog_level = item.get("cognitive_level", "RECOGNITION")
         fmt = item.get("item_format", "SINGLE_CHOICE")
         stem = item.get("stem", "")
         exp = item.get("explanation", "")
@@ -708,12 +698,19 @@ def commit_reviewed_questions(
         if fmt == "SHORT_ANSWER" and not str(short_answer or "").strip():
             raise HTTPException(422, f"Câu {index} cần đáp án trả lời ngắn.")
 
+        try:
+            taxonomy = tagger.resolve(
+                stem, [entry["content"] for entry in raw_options + raw_sub],
+                outcome_ref=item.get("learning_outcome_id") or default_yccd_id,
+                archetype_id=item.get("problem_archetype_id"),
+                outcome_hint=item.get("learning_outcome_code"),
+            )
+        except ValueError as exc:
+            raise HTTPException(422, f"Câu {index}. {exc}") from exc
+
         q = Question(
-            subject_id=job.subject_id,
-            grade_id=job.grade_id,
-            learning_outcome_id=yccd_id,
-            problem_archetype_id=archetype_id,
-            cognitive_level=cog_level,
+            **taxonomy,
+            cognitive_level=item.get("cognitive_level") or classify_cognitive_level(stem),
             item_format=fmt,
             stem=stem,
             short_answer_key=short_answer if fmt == "SHORT_ANSWER" else None,
@@ -726,6 +723,8 @@ def commit_reviewed_questions(
         db.add(q)
         db.flush()
         committed_ids.append(q.id)
+        if not q.problem_archetype_id:
+            unclassified_count += 1
 
         # Options
         for idx, opt in enumerate(raw_options):
@@ -755,6 +754,7 @@ def commit_reviewed_questions(
     return CommitJobResponse(
         job_id=job.id,
         committed_count=len(committed_ids),
+        unclassified_count=unclassified_count,
         question_ids=committed_ids,
         message=f"Successfully committed {len(committed_ids)} reviewed questions into the item bank."
     )

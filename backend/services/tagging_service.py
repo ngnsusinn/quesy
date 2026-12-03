@@ -2,6 +2,7 @@ import re
 import math
 import hashlib
 import json
+import unicodedata
 from collections import Counter
 from typing import Optional, Tuple, Dict, Any, List, Union
 
@@ -67,8 +68,8 @@ TAXONOMY_KNOWLEDGE_BASE = [
         "lesson": "Giá trị lớn nhất và giá trị nhỏ nhất của hàm số",
         "description": "Tìm được giá trị lớn nhất, giá trị nhỏ nhất của hàm số trên một đoạn và giải quyết bài toán tối ưu thực tiễn",
         "keywords": [
-            "giá trị lớn nhất", "giá trị nhỏ nhất", "GTLN", "GTNN", "max", "min",
-            "trên đoạn", "trên khoảng", "tối ưu", "chi phí nhỏ nhất", "thể tích lớn nhất"
+            "giá trị lớn nhất", "giá trị nhỏ nhất", "GTLN", "GTNN", "\\max", "\\min",
+            "tối ưu", "chi phí nhỏ nhất", "thể tích lớn nhất"
         ],
         "archetypes": [
             "Tìm GTLN, GTNN của hàm số trên đoạn [a; b]",
@@ -86,7 +87,7 @@ TAXONOMY_KNOWLEDGE_BASE = [
         "description": "Xác định được đường tiệm cận đứng, tiệm cận ngang và tiệm cận xiên của đồ thị hàm số",
         "keywords": [
             "tiệm cận", "tiệm cận đứng", "tiệm cận ngang", "tiệm cận xiên",
-            "đường tiệm cận", "lim", "vô cực", "tiến tới vô cùng"
+            "đường tiệm cận", "\\lim", "vô cực", "tiến tới vô cùng"
         ],
         "archetypes": [
             "Xác định tiệm cận từ bảng biến thiên",
@@ -119,7 +120,7 @@ TAXONOMY_KNOWLEDGE_BASE = [
         "lesson": "Nguyên hàm",
         "description": "Tìm nguyên hàm của một số hàm số cơ bản và vận dụng các tính chất cơ bản của nguyên hàm",
         "keywords": [
-            "nguyên hàm", "họ nguyên hàm", "F(x)", "f(x)dx", "\\int",
+            "nguyên hàm", "họ nguyên hàm", "f(x)dx", "\\int",
             "nguyên hàm cơ bản", "đổi biến số nguyên hàm", "nguyên hàm từng phần"
         ],
         "archetypes": [
@@ -136,16 +137,23 @@ TAXONOMY_KNOWLEDGE_BASE = [
         "lesson": "Tích phân và Ứng dụng hình học",
         "description": "Tính tích phân của hàm số và vận dụng tính diện tích hình phẳng, thể tích vật thể tròn xoay",
         "keywords": [
-            "tích phân", "tính tích phân", "diện tích hình phẳng", "thể tích vật thể",
-            "thể tích khối tròn xoay", "quay quanh trục Ox", "parabol", "giới hạn bởi các đường"
+            "tích phân", "tính tích phân", "\\int_", "\\int^"
         ],
         "archetypes": [
             "Tính tích phân cơ bản",
-            "Tính diện tích hình phẳng giới hạn bởi đồ thị",
-            "Tính thể tích khối tròn xoay",
             "Ứng dụng tích phân trong bài toán chuyển động vật lí"
         ],
         "default_level": "COMPREHENSION"
+    },
+    {
+        "yccd_code": "TOAN12.GT.07",
+        "strand": "Số, Đại số và Một số yếu tố giải tích",
+        "topic": "Nguyên hàm, Tích phân và Ứng dụng",
+        "lesson": "Tích phân và Ứng dụng hình học",
+        "description": "Sử dụng tích phân để tính diện tích hình phẳng và thể tích khối tròn xoay",
+        "keywords": ["diện tích hình phẳng", "thể tích vật thể", "thể tích khối tròn xoay", "quay quanh trục ox"],
+        "archetypes": ["Tính diện tích hình phẳng giới hạn bởi đồ thị", "Tính thể tích khối tròn xoay"],
+        "default_level": "APPLICATION"
     },
     {
         "yccd_code": "TOAN12.HH.01",
@@ -154,8 +162,8 @@ TAXONOMY_KNOWLEDGE_BASE = [
         "lesson": "Hệ trục tọa độ trong không gian Oxyz",
         "description": "Nhận biết và vận dụng tọa độ của vectơ, tọa độ của điểm trong không gian Oxyz",
         "keywords": [
-            "Oxyz", "tọa độ", "vectơ", "không gian Oxyz", "tọa độ điểm", "tích vô hướng",
-            "độ dài vectơ", "trung điểm", "trọng tâm tam giác", "vectơ chỉ phương", "vectơ pháp tuyến"
+            "tọa độ điểm", "tọa độ của điểm", "tọa độ vectơ", "tọa độ của vectơ",
+            "tích vô hướng", "độ dài vectơ", "trung điểm", "trọng tâm tam giác"
         ],
         "archetypes": [
             "Tìm tọa độ điểm, tọa độ vectơ trong hệ Oxyz",
@@ -171,8 +179,8 @@ TAXONOMY_KNOWLEDGE_BASE = [
         "lesson": "Phương trình mặt phẳng",
         "description": "Viết phương trình mặt phẳng trong không gian Oxyz và xác định vị trí tương đối",
         "keywords": [
-            "mặt phẳng", "phương trình mặt phẳng", "vectơ pháp tuyến", "song song",
-            "vuông góc", "khoảng cách từ điểm đến mặt phẳng", "góc giữa hai mặt phẳng"
+            "mặt phẳng", "phương trình mặt phẳng", "vectơ pháp tuyến",
+            "khoảng cách từ điểm đến mặt phẳng", "góc giữa hai mặt phẳng"
         ],
         "archetypes": [
             "Viết phương trình mặt phẳng đi qua 1 điểm và có VTPT",
@@ -205,7 +213,7 @@ TAXONOMY_KNOWLEDGE_BASE = [
         "lesson": "Phương trình mặt cầu",
         "description": "Viết phương trình mặt cầu trong không gian Oxyz và xác định tâm, bán kính",
         "keywords": [
-            "mặt cầu", "phương trình mặt cầu", "tâm I", "bán kính R",
+            "mặt cầu", "phương trình mặt cầu", "tâm và bán kính", "bán kính của mặt cầu",
             "tiếp xúc mặt phẳng", "cắt mặt phẳng theo đường tròn"
         ],
         "archetypes": [
@@ -216,7 +224,7 @@ TAXONOMY_KNOWLEDGE_BASE = [
         "default_level": "RECOGNITION"
     },
     {
-        "yccd_code": "TOAN12.TK.01",
+        "yccd_code": "TOAN12.TK.03",
         "strand": "Thống kê và Xác suất",
         "topic": "Một số yếu tố thống kê",
         "lesson": "Các số đặc trưng đo mức độ phân tán của mẫu số liệu ghép nhóm",
@@ -233,20 +241,28 @@ TAXONOMY_KNOWLEDGE_BASE = [
         "default_level": "COMPREHENSION"
     },
     {
-        "yccd_code": "TOAN12.XS.01",
+        "yccd_code": "TOAN12.TK.01",
         "strand": "Thống kê và Xác suất",
         "topic": "Một số yếu tố xác suất",
-        "lesson": "Xác suất có điều kiện và Công thức Bayes",
-        "description": "Tính xác suất có điều kiện và vận dụng công thức xác suất toàn phần, công thức Bayes trong giải quyết bài toán thực tế",
+        "lesson": "Xác suất có điều kiện và công thức nhân xác suất",
+        "description": "Tính xác suất có điều kiện và áp dụng công thức nhân xác suất",
         "keywords": [
-            "xác suất", "xác suất có điều kiện", "P(A|B)", "công thức xác suất toàn phần",
-            "công thức Bayes", "sơ đồ hình cây", "biến cố độc lập", "xác suất xảy ra"
+            "xác suất có điều kiện", "p(a|b)", "công thức nhân xác suất", "sơ đồ hình cây"
         ],
         "archetypes": [
             "Tính xác suất có điều kiện P(A|B) theo định nghĩa",
-            "Vận dụng sơ đồ hình cây tính xác suất",
-            "Vận dụng công thức xác suất toàn phần và công thức Bayes trong bài toán y tế, sản xuất"
+            "Vận dụng sơ đồ hình cây tính xác suất"
         ],
+        "default_level": "APPLICATION"
+    },
+    {
+        "yccd_code": "TOAN12.TK.02",
+        "strand": "Thống kê và Xác suất",
+        "topic": "Một số yếu tố xác suất",
+        "lesson": "Công thức xác suất toàn phần và công thức Bayes",
+        "description": "Vận dụng công thức xác suất toàn phần và công thức Bayes",
+        "keywords": ["xác suất toàn phần", "bayes"],
+        "archetypes": ["Áp dụng công thức xác suất toàn phần và công thức Bayes"],
         "default_level": "APPLICATION"
     }
 ]
@@ -473,6 +489,22 @@ def check_duplication(
         }
 
 
+def _taxonomy_text(value: str) -> str:
+    return unicodedata.normalize("NFC", value).casefold().replace("toạ", "tọa")
+
+
+def _taxonomy_match(text: str):
+    text_lower = _taxonomy_text(text)
+    best_entry = None
+    max_score = 0
+    for entry in TAXONOMY_KNOWLEDGE_BASE:
+        score = sum(len(kw) for kw in entry["keywords"] if _taxonomy_text(kw) in text_lower)
+        if score > max_score:
+            max_score = score
+            best_entry = entry
+    return best_entry, max_score
+
+
 def auto_tag_question(
     stem: str,
     options: Optional[List[str]] = None,
@@ -483,22 +515,9 @@ def auto_tag_question(
     combined_text = stem
     if options:
         combined_text += " " + " ".join(options)
-    text_lower = combined_text.lower()
-
-    best_entry = None
-    max_score = 0
-
-    for entry in TAXONOMY_KNOWLEDGE_BASE:
-        score = 0
-        for kw in entry["keywords"]:
-            if kw in text_lower:
-                score += len(kw)
-        if score > max_score:
-            max_score = score
-            best_entry = entry
-
-    if not best_entry or max_score == 0:
-        best_entry = TAXONOMY_KNOWLEDGE_BASE[0]
+    text_lower = _taxonomy_text(combined_text)
+    best_entry, max_score = _taxonomy_match(combined_text)
+    best_entry = best_entry or TAXONOMY_KNOWLEDGE_BASE[0]
 
     best_archetype = best_entry["archetypes"][0]
     for arch in best_entry["archetypes"]:
@@ -530,6 +549,78 @@ def auto_tag_question(
         "cognitive_level_vn": level_vn_map.get(cog_level, "Biết"),
         "confidence": min(0.98, max(0.85, 0.70 + (max_score / 50.0)))
     }
+
+
+def question_taxonomy(outcome: LearningOutcome, text: str, archetype_id: Optional[str] = None) -> Dict[str, Any]:
+    lesson = outcome.lesson
+    topic = lesson.topic if lesson else None
+    strand = topic.strand if topic else None
+    archetypes = sorted(outcome.problem_archetypes, key=lambda item: (item.order_index or 0, item.code))
+    if archetype_id:
+        archetype = next((item for item in archetypes if item.id == archetype_id), None)
+        if archetype is None:
+            raise ValueError("Dạng bài không thuộc YCCĐ đã chọn.")
+    else:
+        archetype = max(archetypes, key=lambda item: compute_cosine_similarity(
+            _taxonomy_text(text), _taxonomy_text(f"{item.name} {item.description or ''}"),
+        ), default=None)
+    return {
+        "subject_id": strand.subject_id if strand else None,
+        "grade_id": strand.grade_id if strand else None,
+        "strand_id": strand.id if strand else None,
+        "topic_id": topic.id if topic else None,
+        "lesson_id": lesson.id if lesson else None,
+        "learning_outcome_id": outcome.id,
+        "problem_archetype_id": archetype.id if archetype else None,
+    }
+
+
+class BankQuestionTagger:
+    """Resolve bank tags using the same subject and grade taxonomy as the matrix."""
+
+    def __init__(self, db: Session, subject_ref: Optional[str] = None, grade_ref: Optional[str] = None):
+        subject_ref = subject_ref or "TOAN"
+        grade_ref = grade_ref or "GRADE_12"
+        subject = db.query(Subject).filter((Subject.id == subject_ref) | (Subject.code == subject_ref)).first()
+        grade = db.query(Grade).filter((Grade.id == grade_ref) | (Grade.code == grade_ref)).first()
+        self.subject_id = subject.id if subject else None
+        self.grade_id = grade.id if grade else None
+        strands = []
+        if subject and grade:
+            strands = db.query(Strand).filter(
+                Strand.subject_id == self.subject_id, Strand.grade_id == self.grade_id,
+            ).all()
+        db.prefetch(strands, "topics.lessons.learning_outcomes.problem_archetypes")
+        outcomes = [outcome for strand in strands for topic in strand.topics
+                    for lesson in topic.lessons for outcome in lesson.learning_outcomes]
+        db.prefetch(outcomes, "lesson.topic.strand")
+        self.by_id = {outcome.id: outcome for outcome in outcomes}
+        self.by_code = {outcome.code.upper(): outcome for outcome in outcomes}
+
+    def resolve(self, stem: str, details: List[str], *, outcome_ref: Optional[str] = None,
+                archetype_id: Optional[str] = None, outcome_hint: Optional[str] = None) -> Dict[str, Any]:
+        text = " ".join([stem, *details])
+        if outcome_ref:
+            outcome = self.by_id.get(outcome_ref) or self.by_code.get(outcome_ref.strip().upper())
+            if outcome is None:
+                raise ValueError("Mã YCCĐ không tồn tại trong môn và lớp đã chọn.")
+        else:
+            # Prefer evidence in the stem over alternatives that may be distractors.
+            outcome = None
+            for candidate_text in (stem, text):
+                match, _ = _taxonomy_match(candidate_text)
+                outcome = self.by_code.get(match["yccd_code"]) if match else None
+                if outcome is not None:
+                    break
+            hint = (outcome_hint or "").strip().upper()
+            if outcome is None and hint not in ("TOAN12.GT.01", "TOAN12.XS.01"):
+                outcome = self.by_code.get(hint)
+            if outcome is None and archetype_id:
+                raise ValueError("Cần chọn YCCĐ tương ứng với dạng bài.")
+
+        if outcome is None:
+            return {"subject_id": self.subject_id, "grade_id": self.grade_id}
+        return question_taxonomy(outcome, text, archetype_id)
 
 
 def suggest_auto_tagging(

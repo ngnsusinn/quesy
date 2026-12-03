@@ -5,9 +5,9 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.exc import IntegrityError
 from backend.mongo import MongoSession as Session
 from backend.database import get_db
-from backend.models import Question, QuestionOption, SubStatement
+from backend.models import LearningOutcome, Question, QuestionOption, SubStatement
 from backend.schemas import CognitiveLevel, ItemFormat
-from backend.services.tagging_service import check_question_duplicate, suggest_auto_tagging
+from backend.services.tagging_service import check_question_duplicate, question_taxonomy, suggest_auto_tagging
 
 router = APIRouter(prefix="/api/v1/questions", tags=["Questions"])
 
@@ -110,6 +110,7 @@ class QuestionOut(BaseModel):
     topic_id: Optional[str] = None
     lesson_id: Optional[str] = None
     learning_outcome_id: Optional[str] = None
+    learning_outcome_code: Optional[str] = None
     problem_archetype_id: Optional[str] = None
     cognitive_level: str
     item_format: str
@@ -202,7 +203,7 @@ def list_questions(
         query = query.filter(Question.status == status_filter)
 
     questions = query.order_by(Question.created_at.desc(), Question.id).offset(offset).limit(limit).all()
-    db.prefetch(questions, "options", "sub_statements", "sub_questions.options", "sub_questions.sub_statements")
+    db.prefetch(questions, "learning_outcome", "options", "sub_statements", "sub_questions.options", "sub_questions.sub_statements")
     return questions
 
 
@@ -351,6 +352,25 @@ def update_question(question_id: str, payload: QuestionUpdate, db: Session = Dep
     update_data = payload.model_dump(exclude_unset=True)
     options_data = update_data.pop("options", None)
     sub_data = update_data.pop("sub_statements", None)
+
+    outcome_ref = update_data.get("learning_outcome_id")
+    if outcome_ref:
+        outcome = db.query(LearningOutcome).filter(
+            (LearningOutcome.id == outcome_ref) | (LearningOutcome.code == outcome_ref),
+        ).first()
+        if outcome is None:
+            raise HTTPException(422, "Mã YCCĐ không tồn tại.")
+        archetype_id = update_data.get("problem_archetype_id")
+        if "problem_archetype_id" not in update_data and q.learning_outcome_id == outcome.id:
+            archetype_id = q.problem_archetype_id
+        stem = update_data.get("stem") or q.stem
+        details = [entry["content"] for entry in (options_data or sub_data or [])]
+        try:
+            update_data.update(question_taxonomy(outcome, " ".join([stem, *details]), archetype_id))
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+    elif "learning_outcome_id" in update_data:
+        update_data.update(strand_id=None, topic_id=None, lesson_id=None, problem_archetype_id=None)
 
     for field, val in update_data.items():
         setattr(q, field, val)

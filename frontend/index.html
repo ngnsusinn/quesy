@@ -2359,13 +2359,11 @@
           </div>
           <div>
             <label for="q-edit-yccd" class="block font-bold text-slate-700 mb-1">3. Yêu cầu cần đạt</label>
-            <select id="q-edit-yccd" class="apple-select text-xs w-full">
-              <option value="TOAN12.GT.01">TOAN12.GT.01: Cực trị hàm số</option>
-              <option value="TOAN12.GT.02">TOAN12.GT.02: Đường tiệm cận</option>
-              <option value="TOAN12.GT.03">TOAN12.GT.03: Khái niệm nguyên hàm</option>
-              <option value="TOAN12.HH.01">TOAN12.HH.01: Mặt phẳng Oxyz</option>
-              <option value="TOAN12.XS.01">TOAN12.XS.01: Xác suất Bayes</option>
-            </select>
+            <select id="q-edit-yccd" onchange="app.updateQuestionEditorArchetypes()" class="apple-select text-xs w-full"></select>
+          </div>
+          <div id="q-edit-archetype-field" class="hidden">
+            <label for="q-edit-archetype" class="block font-bold text-slate-700 mb-1">Dạng bài</label>
+            <select id="q-edit-archetype" class="apple-select text-xs w-full"></select>
           </div>
         </div>
 
@@ -2622,7 +2620,7 @@
   </div>
 
   <!-- Application Logic JS -->
-  <script src="/static/app.js?v=2.0.32"></script>
+  <script src="/static/app.js?v=2.0.33"></script>
   <script src="/static/grading.js?v=5"></script>
   <script src="/static/wallet.js?v=3"></script>
   <script src="/static/admin.js?v=5"></script>
